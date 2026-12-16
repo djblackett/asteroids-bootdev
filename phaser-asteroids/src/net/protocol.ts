@@ -50,8 +50,11 @@ export type InputTuple = [number, number, number] | [number, number, number, num
 // --- client -> server --------------------------------------------------------------------------------------------------------
 
 export type ClientMessage =
-  /** First message on every connection. `token` resumes the seat of a dropped connection. */
-  | { t: 'hello'; v: number; name: string; token?: string }
+  /**
+   * First message on every connection. `token` resumes the seat of a dropped connection. `k` names the client instance and `n`
+   * counts its connection attempts, so that an attempt which arrives late cannot take the seat back from a newer one.
+   */
+  | { t: 'hello'; v: number; name: string; token?: string; k?: string; n?: number }
   | { t: 'list' }
   | { t: 'create'; mode: RoomMode; public: boolean }
   | { t: 'join'; code: string }
@@ -280,7 +283,10 @@ export function parseClientMessage(text: string): Parsed<ClientMessage> {
       if (!isInt(raw.v)) return fail('hello: version');
       if (typeof raw.name !== 'string' || raw.name.length > 256) return fail('hello: name');
       if (raw.token !== undefined && (typeof raw.token !== 'string' || !/^[0-9a-f]{32}$/.test(raw.token))) return fail('hello: token');
-      return { ok: true, value: { t: 'hello', v: raw.v, name: raw.name, ...(raw.token ? { token: raw.token } : {}) } };
+      if (raw.k !== undefined && (typeof raw.k !== 'string' || !/^[0-9a-f]{16}$/.test(raw.k))) return fail('hello: instance');
+      if (raw.n !== undefined && (!isInt(raw.n) || raw.n < 1)) return fail('hello: attempt');
+      const attempt = raw.k !== undefined && raw.n !== undefined ? { k: raw.k as string, n: raw.n } : {};
+      return { ok: true, value: { t: 'hello', v: raw.v, name: raw.name, ...(raw.token ? { token: raw.token } : {}), ...attempt } };
     }
     case 'list':
     case 'leave':

@@ -10,7 +10,7 @@ import {
   type ErrorCode,
   type ServerMessage,
 } from '../protocol';
-import { Room, type Member, type RoomTiming } from './room';
+import { Room, type Claim, type Member, type RoomTiming } from './room';
 
 /** The server's view of one connection, whatever carries it (a WebSocket in production, an in-memory pipe in tests). */
 export interface Transport {
@@ -25,6 +25,8 @@ export const CLOSE_TOO_BIG = 1009;
 export const CLOSE_HANDSHAKE_TIMEOUT = 4000;
 export const CLOSE_IDLE = 4001;
 export const CLOSE_REPLACED = 4002;
+/** Over the rate limit. Its own code, apart from `CLOSE_POLICY`, because a client may sensibly come back from this one. */
+export const CLOSE_RATE_LIMITED = 4003;
 export const CLOSE_SHUTDOWN = 1001;
 
 export interface ServerOptions {
@@ -37,6 +39,10 @@ export interface ServerOptions {
   /** Token bucket per connection: burst size, and messages per second it refills at. Normal play is ~32 messages/s. */
   rateBurst: number;
   ratePerSecond: number;
+  /** The most messages a silent connection may be allowed to deliver at once on top of the burst (see `Session.receive`). */
+  maxBacklog: number;
+  /** Milliseconds, for measuring how long a connection was silent. Default: server ticks. A real host passes a real clock. */
+  clock?: () => number;
   /** Rate-limit hits and invalid messages a connection may accumulate (they decay by one per second) before it is closed. */
   maxStrikes: number;
   timing: Partial<RoomTiming>;
@@ -54,9 +60,16 @@ export const DEFAULT_SERVER_OPTIONS: ServerOptions = {
   idleTicks: 20 * SERVER_TICK_RATE,
   rateBurst: 90,
   ratePerSecond: 60,
+  maxBacklog: 720,
   maxStrikes: 30,
   timing: {},
 };
+
+/** How long after a silence its backlog may still be arriving (TCP restarts slowly after a stall). */
+const BACKLOG_WINDOW_MS = 5000;
+/** The only traffic a stall piles up: input batches and pings, which are small. Nothing else is ever given extra room. */
+const BACKLOG_FRAME = /^\{"t":"(?:in|ping)"/;
+const BACKLOG_FRAME_BYTES = 512;
 
 const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -77,7 +90,12 @@ export class Session {
   private greeted = false;
   private readonly openedAt: number;
   lastHeard: number;
+  private lastHeardMs: number;
   private tokens: number;
+  private backlog = 0;
+  private backlogUntilMs = 0;
+  /** Which connection attempt of which client instance this is, if it said. */
+  claim: Claim | null = null;
   strikes = 0;
   private errorsSent = 0;
 
@@ -88,6 +106,7 @@ export class Session {
   ) {
     this.openedAt = server.tickCount;
     this.lastHeard = server.tickCount;
+    this.lastHeardMs = server.now();
     this.tokens = server.options.rateBurst;
   }
 
@@ -104,17 +123,42 @@ export class Session {
   receive(text: string): void {
     if (!this.open) return;
     this.lastHeard = this.server.tickCount;
-    if (this.tokens < 1) {
+    this.measureSilence();
+    const fromBacklog = this.backlog >= 1 && text.length <= BACKLOG_FRAME_BYTES && BACKLOG_FRAME.test(text);
+    if (fromBacklog) this.backlog -= 1;
+    else if (this.tokens >= 1) this.tokens -= 1;
+    else {
       this.strike('rate_limited', 'Too many messages.');
       return;
     }
-    this.tokens -= 1;
     const parsed = parseClientMessage(text);
     if (!parsed.ok) {
       this.strike('bad_message', parsed.error);
       return;
     }
+    // The prefix is only a cheap filter: a repeated key can make a frame something else.
+    if (fromBacklog && parsed.value.t !== 'in' && parsed.value.t !== 'ping') {
+      this.strike('rate_limited', 'Too many messages.');
+      return;
+    }
     this.server.dispatch(this, parsed.value);
+  }
+
+  /**
+   * A stalled link delivers everything it held at once, which is not a flood. A connection that was silent for T seconds may
+   * therefore deliver what the rate limit would have let through over T, so the long-run rate a client can achieve is unchanged.
+   */
+  private measureSilence(): void {
+    const { rateBurst, ratePerSecond, maxBacklog } = this.server.options;
+    const now = this.server.now();
+    const silentFor = (now - this.lastHeardMs) / 1000;
+    this.lastHeardMs = now;
+    if (now >= this.backlogUntilMs) this.backlog = 0;
+    // The burst bucket refills over the same silence, so only what exceeds it is added.
+    const earned = silentFor * ratePerSecond - rateBurst;
+    if (earned < 1) return;
+    this.backlog = Math.min(maxBacklog, this.backlog + earned);
+    this.backlogUntilMs = now + BACKLOG_WINDOW_MS;
   }
 
   /** The transport has closed (either side). */
@@ -135,7 +179,8 @@ export class Session {
     this.strikes++;
     if (this.strikes > this.server.options.maxStrikes) {
       this.server.log(`closing ${this.remote}: too many strikes (${code}: ${msg})`);
-      this.close(CLOSE_POLICY, code === 'rate_limited' ? 'rate limited' : 'protocol violations');
+      if (code === 'rate_limited') this.close(CLOSE_RATE_LIMITED, 'rate limited');
+      else this.close(CLOSE_POLICY, 'protocol violations');
       return;
     }
     this.error(code, msg);
@@ -179,6 +224,11 @@ export class GameServer {
 
   log(line: string): void {
     this.options.log?.(line);
+  }
+
+  /** Milliseconds on the clock that measures silences. */
+  now(): number {
+    return this.options.clock?.() ?? (this.tickCount * 1000) / SERVER_TICK_RATE;
   }
 
   /** A new connection. Returns null (and closes it) when the server is full. */
@@ -265,7 +315,11 @@ export class GameServer {
     // Resuming: the seat this token holds, if it still exists. A live connection on the seat is replaced (the same person, a
     // reloaded tab); the old one is told and closed.
     const seat = message.token ? this.liveSeat(message.token) : undefined;
+    const claim: Claim | null = message.k !== undefined && message.n !== undefined ? { k: message.k, n: message.n } : null;
     if (seat && message.token) {
+      // An attempt the client has already given up on, delivered after a newer one: it must not take the seat back.
+      const held = seat.member.claim;
+      if (claim && held && claim.k === held.k && claim.n < held.n) return session.close(CLOSE_REPLACED, 'superseded');
       const old = [...this.sessions].find((s) => s !== session && s.member === seat.member);
       if (old) {
         old.member = null;
@@ -278,6 +332,8 @@ export class GameServer {
       session.id = seat.member.id;
       session.room = seat.room;
       session.member = seat.member;
+      session.claim = claim;
+      seat.member.claim = claim;
       seat.room.reconnect(seat.member, session);
       session.send(this.welcome(session, true));
       seat.room.broadcastInfo();
@@ -286,6 +342,7 @@ export class GameServer {
     }
 
     session.greet();
+    session.claim = claim;
     session.name = name.value;
     session.token = toHex(this.random(16));
     session.id = toHex(this.random(6));
@@ -335,6 +392,7 @@ export class GameServer {
 
   private seat(session: Session, room: Room): void {
     const member = room.addMember(session.id, session.token, session.name, session);
+    member.claim = session.claim;
     session.room = room;
     session.member = member;
     this.byToken.set(session.token, { room, member });

@@ -140,7 +140,7 @@ describe('multiplayer input validation and authority', () => {
     c.hello('Fla');
     for (let i = 0; i < 300 && !c.closedWith; i++) c.send({ t: 'ping', c: i });
     expect(c.errors()).toContain('rate_limited');
-    expect(c.closedWith?.code).toBe(1008);
+    expect(c.closedWith?.code).toBe(4003);
     expect(server.sessions.size).toBe(0);
   });
 

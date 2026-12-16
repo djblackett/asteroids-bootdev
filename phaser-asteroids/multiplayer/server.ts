@@ -86,7 +86,7 @@ function serveStatic(root: string, url: URL, res: ServerResponse): boolean {
 
 export function startHost(options: HostOptions = {}): Promise<RunningHost> {
   const log = options.log ?? (() => undefined);
-  const game = new GameServer({ ...options.server, log });
+  const game = new GameServer({ clock: () => performance.now(), ...options.server, log });
   const allowed = new Set(options.allowedOrigins ?? []);
   const maxPerIp = options.maxPerIp ?? 16;
   const perIp = new Map<string, number>();

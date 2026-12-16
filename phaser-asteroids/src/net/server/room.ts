@@ -31,6 +31,10 @@ const MAX_QUEUED_INPUTS = 6;
 const QUEUE_TRIM_TO = 2;
 /** A connected client that sends nothing for this long (a hidden tab, a frozen browser) lets go of its controls. */
 const INPUT_STARVE_TICKS = 15;
+/** A press the queue skipped over is still played if it is no older than this: a late packet, not a stall. */
+const PRESS_MEMORY_TICKS = INPUT_STARVE_TICKS;
+/** The controls that are presses: a tap can fall wholly inside the commands a trim drops. */
+const PRESSES = ['shoot', 'laser', 'boost'] as const;
 
 export interface RoomTiming {
   countdownTicks: number;
@@ -55,6 +59,12 @@ interface QueuedInput {
   input: PlayerInput;
 }
 
+/** A client instance and its connection attempt number (see the `hello` message). */
+export interface Claim {
+  k: string;
+  n: number;
+}
+
 export class Member {
   /** The current connection; null while disconnected (the seat is kept for the grace period). */
   link: MemberLink | null;
@@ -70,6 +80,10 @@ export class Member {
   ack = -1;
   /** Ticks in a row this member's queue was empty. */
   starved = 0;
+  /** Presses among the commands a trim dropped, by the sequence number they were made at. */
+  skipped: Partial<Record<(typeof PRESSES)[number], number>> = {};
+  /** The connection attempt that holds this seat. */
+  claim: Claim | null = null;
 
   constructor(
     readonly id: string,
@@ -193,8 +207,7 @@ export class Room {
     if (!member.connected) return;
     member.link = null;
     member.disconnectedAt = this.tickCount;
-    member.queue.length = 0;
-    member.lastInput = NO_INPUT;
+    this.clearInput(member);
     this.dirty = true;
   }
 
@@ -202,8 +215,7 @@ export class Room {
   reconnect(member: Member, link: MemberLink): void {
     member.link = link;
     member.disconnectedAt = null;
-    member.queue.length = 0;
-    member.lastInput = NO_INPUT;
+    this.clearInput(member);
     // The new connection numbers its inputs from scratch.
     member.lastSeq = -1;
     member.ack = -1;
@@ -252,6 +264,9 @@ export class Room {
     });
     if (member.queue.length > MAX_QUEUED_INPUTS) {
       const dropped = member.queue.splice(0, member.queue.length - QUEUE_TRIM_TO);
+      // A starved member's controls were already let go, so what it pressed back then is history, not intent.
+      if (member.starved > INPUT_STARVE_TICKS) member.skipped = {};
+      else for (const { seq, input } of dropped) for (const press of PRESSES) if (input[press]) member.skipped[press] = seq;
       const last = dropped[dropped.length - 1];
       if (last) {
         member.ack = last.seq;
@@ -269,10 +284,28 @@ export class Room {
       member.lastInput = next.input;
       member.ack = next.seq;
       member.starved = 0;
+      return this.withSkippedPresses(member, next.input);
     } else if (++member.starved > INPUT_STARVE_TICKS) {
       member.lastInput = NO_INPUT;
     }
     return member.lastInput;
+  }
+
+  /** `input`, plus any recent press the queue had to skip: it happens once, on this tick. */
+  private withSkippedPresses(member: Member, input: PlayerInput): PlayerInput {
+    let result = input;
+    for (const press of PRESSES) {
+      const seq = member.skipped[press];
+      if (seq !== undefined && member.lastSeq - seq <= PRESS_MEMORY_TICKS) result = { ...result, [press]: true };
+    }
+    member.skipped = {};
+    return result;
+  }
+
+  private clearInput(member: Member): void {
+    member.queue.length = 0;
+    member.lastInput = NO_INPUT;
+    member.skipped = {};
   }
 
   // --- the clock --------------------------------------------------------------------------------------------------------------
@@ -360,8 +393,7 @@ export class Room {
     this.sim.addPlayer(number);
     member.ship = number;
     // Inputs queued before the ship existed (lobby, countdown) are stale.
-    member.queue.length = 0;
-    member.lastInput = NO_INPUT;
+    this.clearInput(member);
     this.dirty = true;
   }
 
