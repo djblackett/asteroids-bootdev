@@ -75,6 +75,7 @@ export interface PlayerReport {
   upKbps: number | null;
   messagesDropped: number;
   serverQueueMean: number | null;
+  serverQueueMax: number | null;
   serverStarvedPct: number | null;
   events: string[];
 }
@@ -219,6 +220,7 @@ export class Recorder {
           upKbps: round(per(t.upBytes, 8 / 1000)),
           messagesDropped: t.dropped,
           serverQueueMean: round(stats(t.serverQueue)?.mean, 2),
+          serverQueueMax: stats(t.serverQueue)?.max ?? null,
           serverStarvedPct: round(t.ticks ? (100 * t.starvedTicks) / t.ticks : null, 2),
           events: t.events,
         };
@@ -252,6 +254,8 @@ const COLUMNS: Array<[keyof PlayerReport, string]> = [
   ['rttMeanMs', 'rtt ms'],
   ['downKbps', 'down kbit/s'],
   ['upKbps', 'up kbit/s'],
+  ['serverQueueMax', 'input queue max'],
+  ['serverStarvedPct', 'server starved %'],
 ];
 
 const cell = (v: unknown): string => (v === null || v === undefined ? '-' : String(v));

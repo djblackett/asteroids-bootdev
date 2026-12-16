@@ -8,7 +8,7 @@ const root = resolve(__dirname, '..', '..');
 describe('scenario files', () => {
   it('all load, with every command valid', () => {
     const { tours, presets } = loadScenarios(root);
-    expect([...tours.keys()].sort()).toEqual(['degraded', 'normal', 'recovery', 'unstable']);
+    expect([...tours.keys()].sort()).toEqual(['combat', 'degraded', 'normal', 'recovery', 'stalls', 'unstable']);
     expect(Object.keys(presets)).toContain('broadband');
   });
 

@@ -1,0 +1,15 @@
+{
+  "name": "combat",
+  "title": "Recovery during combat",
+  "description": "Versus: every ship is shooting at the others while links stall and drop.",
+  "seed": 606,
+  "mode": "versus",
+  "settleSeconds": 0,
+  "steps": [
+    { "title": "Versus baseline", "seconds": 15, "set": ["preset broadband all"] },
+    { "title": "P2 stalled 5 s under fire", "seconds": 22, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p2 5" }] },
+    { "title": "P3 stalled 10 s under fire", "seconds": 28, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p3 10" }] },
+    { "title": "P4 cut 3 s under fire", "seconds": 20, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "drop p4 3" }] },
+    { "title": "Everyone stalled 5 s", "seconds": 25, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall all 5" }] }
+  ]
+}

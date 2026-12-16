@@ -2,7 +2,7 @@
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import type { RunningHost } from '../../multiplayer/server';
 import { PLAYER_LIVES } from '../../src/core/constants';
-import type { Room } from '../../src/net/server/room';
+import type { Member, Room } from '../../src/net/server/room';
 import type { SnapshotEncoder } from '../../src/net/snapshotCodec';
 import { PLAYERS, describePlayer, summaryText, type PlayerKey } from '../shared/conditions';
 import { HELP, parseCommand, type Command, type OverlayKind, type View } from '../shared/commands';
@@ -10,6 +10,7 @@ import { stats, type ClientSample } from '../shared/measure';
 import { PLAYER_NAMES, type Diagnostics, type LabState, type Notice, type PageRole, type ToPage } from '../shared/messages';
 import type { Network } from './network';
 import { LONG_FRAME_MS, Recorder } from './recorder';
+import { SeatWatch, type SeatView } from './seats';
 import { realClock, type Clock } from './shaper';
 import { TourRunner, expandPreset, type Presets, type Tour, type TourStep } from './tours';
 
@@ -35,9 +36,17 @@ interface Recent {
   sample: ClientSample;
 }
 
-interface Seat {
-  id: string;
-  connected: boolean;
+/** The seat events worth a card on the console page as well as a line in the report. */
+const SEAT_NOTICES: Array<[string, string]> = [
+  ['server removed', 'Seat removed by the server'],
+  ['resumed', 'Resumed the same seat'],
+  ['connection lost', 'Server lost the connection (seat kept)'],
+  ['DUPLICATE', 'Two seats under one name'],
+];
+
+function seatView(m: Member, room: Room | null): SeatView {
+  const ship = m.ship !== null ? room?.sim?.playerByNumber(m.ship) : null;
+  return { id: m.id, connected: m.connected, ship: m.ship, score: ship?.score ?? 0, lives: ship?.lives ?? 0 };
 }
 
 export class Lab {
@@ -49,7 +58,7 @@ export class Lab {
   private readonly clock: Clock;
   private readonly recent: Record<PlayerKey, Recent[]> = { p1: [], p2: [], p3: [], p4: [] };
   private readonly traffic: Record<PlayerKey, { up: number; down: number; dropped: number; upKbps: number; downKbps: number; at: number }>;
-  private readonly seats = new Map<PlayerKey, Seat>();
+  private readonly seats: Record<PlayerKey, SeatWatch> = { p1: new SeatWatch(), p2: new SeatWatch(), p3: new SeatWatch(), p4: new SeatWatch() };
   private readonly queueDepth: Record<PlayerKey, number> = { p1: 0, p2: 0, p3: 0, p4: 0 };
   private described: Record<PlayerKey, string> = { p1: '', p2: '', p3: '', p4: '' };
   private batching = false;
@@ -146,7 +155,7 @@ export class Lab {
           `tour: ${this.runner.tour ? `${this.runner.tour.name}, step ${this.runner.index + 1}/${this.runner.tour.steps.length}, ${Math.ceil(this.runner.secondsLeft)} s left` : 'none'}`,
           `view: ${this.view}`,
           `server tick rate: ${this.serverHz.toFixed(1)} Hz, lab event loop worst stall ${this.loopDelayMs.toFixed(0)} ms (last half second)`,
-          ...PLAYERS.map((p) => `  ${p} ${PLAYER_NAMES[p].padEnd(8)} ${this.seats.get(p)?.connected ? 'connected' : 'away'}${this.bots[p] ? '' : ' (manual)'}`),
+          ...PLAYERS.map((p) => `  ${p} ${PLAYER_NAMES[p].padEnd(8)} ${this.seats[p].connected ? 'connected' : 'away'}${this.bots[p] ? '' : ' (manual)'}`),
         ].join('\n');
       case 'stats':
         return this.statsTable();
@@ -289,10 +298,9 @@ export class Lab {
     const room = this.room();
     const sessions = [...this.options.host.game.sessions];
     for (const p of PLAYERS) {
-      // After a fresh rejoin the old seat lingers for the grace period under the same name: the connected one is the player.
       const named = room?.members.filter((m) => m.name === PLAYER_NAMES[p]) ?? [];
       const member = named.find((m) => m.connected) ?? named[0];
-      this.watchSeat(p, member ? { id: member.id, connected: member.connected } : null);
+      this.watchSeat(p, named.map((m) => seatView(m, room)));
       if (!member || !room || room.phase !== 'playing' || member.ship === null) continue;
       this.queueDepth[p] = member.queue.length;
       this.recorder.addServerTick(p, member.queue.length, member.connected && member.starved > 0);
@@ -335,22 +343,12 @@ export class Lab {
     }
   }
 
-  private watchSeat(player: PlayerKey, seat: Seat | null): void {
-    const before = this.seats.get(player);
-    if (!seat) {
-      if (before) {
-        this.seats.delete(player);
-        this.recorder.addEvent(player, 'server removed the seat');
-        this.notify({ title: `${player.toUpperCase()} ${PLAYER_NAMES[player]}`, lines: ['Seat removed by the server'], kind: 'event' });
-      }
-      return;
+  private watchSeat(player: PlayerKey, seats: SeatView[]): void {
+    for (const event of this.seats[player].observe(seats)) {
+      this.recorder.addEvent(player, event);
+      const notice = SEAT_NOTICES.find(([start]) => event.startsWith(start));
+      if (notice) this.notify({ title: `${player.toUpperCase()} ${PLAYER_NAMES[player]}`, lines: [notice[1]], kind: 'event' });
     }
-    if (!before || before.id !== seat.id) this.recorder.addEvent(player, before ? 'rejoined in a new seat' : 'joined');
-    else if (before.connected !== seat.connected) {
-      this.recorder.addEvent(player, seat.connected ? 'resumed its seat' : 'connection lost (server side)');
-      this.notify({ title: `${player.toUpperCase()} ${PLAYER_NAMES[player]}`, lines: [seat.connected ? 'Resumed the same seat' : 'Server lost the connection (seat kept)'], kind: 'event' });
-    }
-    this.seats.set(player, seat);
   }
 
   /** Call about twice a second: traffic rates, live diagnostics, the tour clock. */
@@ -391,7 +389,7 @@ export class Lab {
     const buffer = all((s) => s.bufferMs);
     const last = window[window.length - 1];
     return {
-      connected: this.seats.get(player)?.connected ?? false,
+      connected: this.seats[player].connected,
       fps: frames ? 1000 / frames.mean : 0,
       frameP95Ms: frames?.p95 ?? 0,
       snapshotAgeMs: stats(all((s) => s.snapshotAgeMs))?.p50 ?? 0,

@@ -1,0 +1,28 @@
+{
+  "name": "stalls",
+  "title": "Stalls and recovery",
+  "description": "Silent links of 2, 5, 10 and 20 s, stalls in one direction only, and repeated stalls. The connection is never closed by the network.",
+  "seed": 505,
+  "settleSeconds": 0,
+  "steps": [
+    { "title": "Baseline", "seconds": 12, "set": ["preset broadband all"] },
+    { "title": "P1 stalled 2 s", "seconds": 18, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p1 2" }] },
+    { "title": "P2 stalled 5 s", "seconds": 22, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p2 5" }] },
+    { "title": "P3 stalled 10 s", "seconds": 28, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p3 10" }] },
+    { "title": "P4 stalled 20 s", "seconds": 40, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p4 20" }] },
+    { "title": "P1 upload stalled 6 s", "seconds": 22, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p1 6 up" }] },
+    { "title": "P2 download stalled 10 s", "seconds": 26, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p2 10 down" }] },
+    {
+      "title": "P3 repeated stalls",
+      "seconds": 70,
+      "set": ["preset broadband all"],
+      "events": [
+        { "at": 4, "do": "stall p3 5" },
+        { "at": 13, "do": "stall p3 5" },
+        { "at": 22, "do": "stall p3 2" },
+        { "at": 28, "do": "stall p3 10" },
+        { "at": 46, "do": "stall p3 5" }
+      ]
+    }
+  ]
+}

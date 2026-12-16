@@ -133,6 +133,8 @@ commands, runs `events` at their times, and is measured separately.
 | `unstable` | jitter, loss, Wi-Fi, short stalls | 2 min |
 | `degraded` | 400 ms round trip, tight bandwidth, one-sided trouble | 2.5 min |
 | `recovery` | cuts of 3, 10 and 20 s; stalls of 2 and 5 s | 2.5 min |
+| `stalls` | stalls of 2, 5, 10 and 20 s, one direction only, and five in a row | 4 min |
+| `combat` | versus: stalls and a cut while every ship is shooting | 2 min |
 
 ```json
 {
@@ -166,7 +168,10 @@ small difference.
 | own / remote / world jumps per minute | drawn movement a ship cannot make (more than top speed × 1.25 × movement time + 8 px), or an asteroid departing from its own velocity by more than 8 px. Movement time is the frame time, except for your own ship, which advances in whole 60 Hz ticks and is judged by the ticks it ran that frame. Respawns and new objects are not counted |
 | rtt | the game's own ping, so it includes message-layer delay. The game smooths it over about 10 s, so a step's first seconds still carry the previous step's value |
 | down / up kbit/s | bytes on that player's TCP connection |
-| server input queue, starved ticks | inputs waiting at the server; ticks on which the server had none and repeated the last |
+| server input queue, starved ticks | inputs waiting at the server (mean, and the most); ticks on which the server had none and repeated the last |
+
+A step's event list also follows each player's seat: `connection lost` and `resumed its seat` with the ship, score and lives it
+had then, `rejoined in a new seat`, `server removed the seat`, and `DUPLICATE` when one name holds two seats.
 
 The current netcode's figures are recorded in [multiplayer-lab-baseline.md](multiplayer-lab-baseline.md) and `lab/baseline/`.
 
