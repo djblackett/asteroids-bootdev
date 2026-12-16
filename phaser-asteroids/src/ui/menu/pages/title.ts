@@ -93,6 +93,7 @@ export function buildTitlePage(kit: PageKit, ctx: MenuContext, nav: PageNav, pla
     if (rankedOk) hotkeys.KeyR = () => nav.open('ranked');
     hotkeys.KeyH = () => nav.open('scores');
     hotkeys.KeyC = () => nav.open('padlayout');
+    if (ctx.actions.online) hotkeys.KeyO = ctx.actions.online;
     const firstPad = ctx.pads.pads()[0];
     if (firstPad) hotkeys.KeyG = () => ctx.pads.cycle(firstPad.key, count);
     hotkeys.Digit1 = () => ctx.setPlayers(1);
@@ -189,6 +190,7 @@ function buildDesktopPlay(kit: PageKit, ctx: MenuContext, nav: PageNav, count: 1
     ['audio', 'AUDIO', () => nav.open('audio')],
     ['controls', 'CONTROLS', () => nav.open('controls')],
     ['privacy', 'PRIVACY', () => nav.open('privacy')],
+    ...(ctx.actions.online ? ([['online', 'ONLINE', ctx.actions.online]] as Array<[string, string, () => void]>) : []),
     ...(count === 2 ? ([['coop', 'CO-OP', () => nav.open('coop')]] as Array<[string, string, () => void]>) : []),
     // On a phone (no player switch) HIGH SCORES joins this row; elsewhere it sits beside the player switch, above.
     ...(touch ? ([['scores', 'HIGH SCORES', openScores]] as Array<[string, string, () => void]>) : []),
@@ -196,7 +198,14 @@ function buildDesktopPlay(kit: PageKit, ctx: MenuContext, nav: PageNav, count: 1
   const gap = 16;
   const bw = (RIGHT_W - gap * (buttons.length - 1)) / buttons.length;
   buttons.forEach(([id, label, open], i) => {
-    new MenuButton(kit, { id, rect: { x: RIGHT_X + i * (bw + gap), y, w: bw, h: MIN_TARGET }, label, onTap: open, size: buttons.length > 3 ? 22 : label.length > 8 ? 24 : 28 });
+    new MenuButton(kit, {
+      id,
+      rect: { x: RIGHT_X + i * (bw + gap), y, w: bw, h: MIN_TARGET },
+      label,
+      onTap: open,
+      size: buttons.length > 4 ? 18 : buttons.length > 3 ? 22 : label.length > 8 ? 24 : 28,
+      ...(id === 'online' ? { color: COLORS.player1 } : {}),
+    });
   });
   if (!touch) {
     new MenuButton(kit, { id: 'scores', rect: { x: RIGHT_X + half + 16, y: y - MIN_TARGET - 16, w: half, h: MIN_TARGET }, label: 'HIGH SCORES', onTap: openScores, size: 26 });

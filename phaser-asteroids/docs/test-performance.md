@@ -76,3 +76,40 @@ Remaining costs: actual simulation/performance observation windows, page/asset i
 browser contexts, screenshots and real D1 migrations. Assertions and isolation remain more valuable than
 removing these costs. No full-release speedup is claimed. The broader unfinished experiment remains stashed;
 its release runner, fingerprinting, worker-count tuning and unrelated fixture fixes were not restored.
+
+## Borderline check: co-op two-player stress (2026-12-16)
+
+`scripts/coop.mjs` check "two-player stress (rapid + multi-shot, shields, two UFOs, lasers, boost, fast
+asteroids) stays smooth" requires an average frame time under 25 ms over its 9-second sample. On this
+machine (Windows, Chromium 159, headless, software WebGL) it now sits on that line **on unchanged code**,
+so it can fail without any regression. Earlier records measured 17-18 ms for the same run
+(`implementation-progress.md`); whether the host, the browser or the game accounts for the difference since then
+was not investigated. The threshold stays at 25 ms.
+
+Found while verifying the online multiplayer work (branch `feature/online-multiplayer`). Interleaved A/B,
+one suite at a time with nothing else running: "baseline" is a clean worktree of `8940813` (main),
+built with `npm run build`; "branch" is the multiplayer working tree, same build command.
+
+| Pair | Baseline avg (peak particles) | Branch avg (peak particles) |
+| --- | ---: | ---: |
+| 1 | 24.7 ms (50) | 26.3 ms (95) |
+| 2 | 24.9 ms (55) | 25.5 ms (92) |
+| 3 | 25.5 ms (113) | 25.4 ms (90) |
+| 4 | 25.8 ms (79) | 25.3 ms (88) |
+| Mean | 25.2 ms | 25.6 ms |
+| Check failed | 2 of 4 | 4 of 4 (plus 2 of 2 earlier runs) |
+
+p95 was 33.4 ms in every run on both sides (two 60 Hz frames). Peak entity counts are random from run to
+run (asteroids 20-42, power-ups 5-19), so they do not show a behaviour difference. The branch is about
+0.4 ms slower on average, within the run-to-run spread; four pairs are too few to call it either way.
+
+Note that the branch failed all six of its runs and the baseline two of its four: with both sides this close to
+the limit, a small difference decides pass or fail. Nothing in the diff is an obvious cause (the core changes are
+opt-in for online rooms, the renderer gains a colour hook, and the online scene does nothing until started).
+The frozen ranked rules fixtures and the other
+browser suites (smoke 75/75, combat 39/39, ranked 61/61) pass.
+
+When this check fails: rerun `node scripts/coop.mjs` alone, then A/B against a worktree of `main` (share
+`node_modules` with a junction, remove it with `rmdir`) before treating it as a regression. A real
+regression shows up as the branch averaging clearly above baseline across interleaved pairs, not as one
+run over 25 ms.

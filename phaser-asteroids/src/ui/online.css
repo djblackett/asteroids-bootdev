@@ -1,0 +1,256 @@
+/* The online lobby (src/ui/onlineLobby.ts): a panel laid over the canvas for everything that needs typing or a list (name, room
+   code, rooms, the room's members, results). The game itself is drawn by OnlineScene underneath. */
+
+.hh-online {
+  position: fixed;
+  inset: 0;
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  font-family: 'Courier New', Courier, monospace;
+  font-weight: bold;
+  color: #ffffff;
+  letter-spacing: 0.04em;
+}
+.hh-online[hidden] {
+  display: none;
+}
+.hh-panel {
+  pointer-events: auto;
+  box-sizing: border-box;
+  width: min(760px, 94vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: 22px 26px 24px;
+  background: rgba(6, 9, 20, 0.92);
+  border: 3px solid #aab4cc;
+  box-shadow: 0 0 0 1px #000, 0 18px 60px rgba(0, 0, 0, 0.7);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.hh-panel.hh-compact {
+  width: min(420px, 92vw);
+}
+.hh-title {
+  margin: 0 0 4px;
+  font-size: 30px;
+  letter-spacing: 0.12em;
+  text-align: center;
+  color: #ffc800;
+}
+.hh-sub {
+  margin: 0 0 18px;
+  text-align: center;
+  color: #b4b4b4;
+  font-size: 15px;
+  font-weight: normal;
+}
+.hh-row {
+  display: flex;
+  gap: 12px;
+  align-items: stretch;
+  margin: 10px 0;
+  flex-wrap: wrap;
+}
+.hh-row > * {
+  flex: 1 1 0;
+}
+.hh-label {
+  display: block;
+  margin: 14px 0 6px;
+  color: #c8c8c8;
+  font-size: 14px;
+  letter-spacing: 0.1em;
+}
+.hh-input {
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 22px;
+  color: #ffffff;
+  caret-color: #ffc800;
+  background: #0b1020;
+  border: 3px solid #aab4cc;
+  border-radius: 0;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: manipulation;
+}
+.hh-input:focus {
+  border-color: #ffc800;
+  box-shadow: 0 0 0 3px rgba(255, 200, 0, 0.35);
+}
+.hh-code {
+  text-transform: uppercase;
+  letter-spacing: 0.4em;
+  text-align: center;
+  flex: 0 1 190px;
+}
+.hh-btn {
+  min-height: 48px;
+  padding: 0 16px;
+  font: inherit;
+  font-size: 20px;
+  letter-spacing: 0.08em;
+  color: #ffffff;
+  background: #3c3c46;
+  border: 3px solid #c8c8c8;
+  border-radius: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.hh-btn:hover,
+.hh-btn:focus-visible {
+  border-color: #ffc800;
+  outline: none;
+}
+.hh-btn:disabled {
+  color: #7a7a88;
+  border-color: #50505a;
+  cursor: default;
+}
+.hh-primary {
+  background: #1e6e32;
+  border-color: #64ff64;
+}
+.hh-gold {
+  color: #ffc800;
+  border-color: #ffc800;
+}
+.hh-quiet {
+  background: transparent;
+  border-color: #646464;
+  color: #c8c8c8;
+  font-size: 17px;
+}
+.hh-toggle[aria-pressed='true'] {
+  background: #2c3f73;
+  border-color: #64c8ff;
+}
+.hh-error {
+  min-height: 1.2em;
+  margin: 10px 0 0;
+  color: #ff7a6e;
+  font-size: 16px;
+  text-align: center;
+}
+.hh-status {
+  margin: 8px 0 0;
+  color: #b4b4b4;
+  font-size: 15px;
+  font-weight: normal;
+  text-align: center;
+}
+.hh-list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid #3a3f52;
+}
+.hh-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  padding: 4px 6px;
+  border-bottom: 1px solid #3a3f52;
+  font-size: 18px;
+}
+.hh-list .hh-grow {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hh-list .hh-btn {
+  min-height: 40px;
+  font-size: 17px;
+}
+.hh-empty {
+  color: #7a7a88;
+  font-weight: normal;
+  justify-content: center;
+}
+.hh-swatch {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  border: 2px solid #000;
+  box-shadow: 0 0 0 1px #fff3;
+}
+.hh-tag {
+  padding: 2px 6px;
+  font-size: 13px;
+  color: #000;
+  background: #ffc800;
+}
+.hh-tag.hh-you {
+  background: #64c8ff;
+}
+.hh-tag.hh-away {
+  background: #ff7a6e;
+}
+.hh-dim {
+  color: #8a8a96;
+  font-weight: normal;
+}
+.hh-bigcode {
+  margin: 0 0 4px;
+  font-size: 54px;
+  letter-spacing: 0.35em;
+  text-align: center;
+  color: #ffffff;
+}
+.hh-link {
+  display: flex;
+  gap: 8px;
+}
+.hh-link input {
+  flex: 1;
+  font-size: 14px;
+  min-height: 40px;
+  font-weight: normal;
+  letter-spacing: 0;
+}
+.hh-link .hh-btn {
+  flex: 0 0 auto;
+  min-height: 40px;
+  font-size: 16px;
+}
+/* The room's LEAVE / START row stays in view at the bottom of the panel when the member list makes it scroll. */
+.hh-sticky {
+  position: sticky;
+  bottom: -24px;
+  z-index: 1;
+  padding: 10px 0 24px;
+  background: #060914;
+}
+.hh-sticky .hh-quiet {
+  background: #060914;
+}
+@media (max-height: 640px) {
+  .hh-panel {
+    padding-top: 14px;
+  }
+  .hh-bigcode {
+    font-size: 40px;
+  }
+  .hh-label {
+    margin: 8px 0 4px;
+  }
+  .hh-list li {
+    min-height: 38px;
+  }
+}
+.hh-winner {
+  margin: 4px 0 12px;
+  font-size: 24px;
+  text-align: center;
+  color: #64ff64;
+}

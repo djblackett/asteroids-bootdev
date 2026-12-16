@@ -85,7 +85,7 @@ export interface Ufo {
    * Seconds of grace left per player (index = player number - 1) after a shield absorbed this UFO's body: while that
    * ship keeps touching the UFO it is not hit again. Reset to 0 as soon as they separate. See `UFO_SHIELD_CONTACT_GRACE`.
    */
-  contactGrace: [number, number];
+  contactGrace: number[];
 }
 
 /**

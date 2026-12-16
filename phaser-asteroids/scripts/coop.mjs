@@ -771,6 +771,7 @@ async function run(browser) {
   const sorted = [...result.times].sort((x, y) => x - y);
   const avg = result.times.reduce((x, y) => x + y, 0) / result.times.length;
   console.log(`INFO  two-player stress, 9 s: avg frame ${avg.toFixed(1)} ms, p95 ${sorted[Math.floor(sorted.length * 0.95)].toFixed(1)} ms, max ${sorted[sorted.length - 1].toFixed(1)} ms; peaks ${JSON.stringify(result.peak)}`);
+  // Borderline on slow software-WebGL hosts even on unchanged code: see docs/test-performance.md before treating a failure as a regression.
   check('two-player stress (rapid + multi-shot, shields, two UFOs, lasers, boost, fast asteroids) stays smooth', avg < 25, `avg=${avg.toFixed(1)}`);
   check('shots, enemy shots, lasers, pickups, UFOs, particles and sound objects stay bounded', result.peak.shots < 120 && result.peak.ufoShots < 40 && result.peak.lasers < 10 && result.peak.powerups < 30 && result.peak.ufos <= 2 && result.peak.particles <= 500 && result.peak.sounds < 40, JSON.stringify(result.peak));
   st = await sim();

@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["*.ts", "tests", "../src/net", "../src/core", "../src/replay", "../src/ranked/nickname.ts", "../src/render/worldRenderer.ts"]
+}

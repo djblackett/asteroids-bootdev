@@ -1,12 +1,22 @@
 import type Phaser from 'phaser';
 import { archetypeConfig, type Asteroid } from '../core/asteroid';
 import { BOOST_FLASH_COUNT, BOOST_FLASH_PERIOD, BOOST_WARNING_TIME } from '../core/constants';
-import { LIGHTNING_FLASH_DURATION, PICKUP_FLASH_DURATION, VOLATILE_FLASH_DURATION, type GameSim } from '../core/game';
+import {
+  LIGHTNING_FLASH_DURATION,
+  PICKUP_FLASH_DURATION,
+  VOLATILE_FLASH_DURATION,
+  type LightningFlash,
+  type PickupFlash,
+  type VolatileFlash,
+} from '../core/game';
 import type { LaserBeam } from '../core/laser';
 import { getForwardVector } from '../core/math';
+import type { Particle } from '../core/particles';
 import { shipTriangle, type PlayerState } from '../core/player';
+import type { PowerUp } from '../core/powerup';
+import type { Shot } from '../core/shot';
 import type { Starfield } from '../core/starfield';
-import type { Ufo } from '../core/ufo';
+import type { Ufo, UfoShot } from '../core/ufo';
 import { rainbowColor, scaleColor } from './colors';
 import { drawPowerUpIcon, POWERUP_COLOR } from './powerupIcons';
 
@@ -27,6 +37,48 @@ const LASER_COLORS: ReadonlyArray<readonly [glow: number, beam: number]> = [
   [0xffa040, 0xffe0b0],
 ];
 
+/** An 8-colour palette for online rooms (index = the member's colour slot). The first two are the local co-op colours. */
+export const ONLINE_PALETTE: readonly number[] = [0x64c8ff, 0xffc864, 0x7cff7c, 0xff7cc8, 0xb48cff, 0xff7a5c, 0x50e6d2, 0xf0f064];
+
+export type DrawableAsteroid = Pick<
+  Asteroid,
+  'position' | 'radius' | 'archetype' | 'hitPoints' | 'maxHitPoints' | 'dying' | 'deathTimer' | 'hitFlashTimer' | 'shakeOffset' | 'alive'
+>;
+
+/** What drawing a ship needs: its pose and which effects to show. A full `PlayerState` is one. */
+export type DrawableShip = Pick<PlayerState, 'playerNumber' | 'position' | 'rotation' | 'radius' | 'lives' | 'isRespawning' | 'shieldActive'> & {
+  megaPower: { active: boolean };
+  boost: { active: boolean; timer: number };
+  rapidFire: { active: boolean };
+  multiShot: { active: boolean };
+};
+
+/**
+ * Everything `drawWorld` reads. A `GameSim` is one; the online client builds one from snapshots.
+ */
+export interface WorldView {
+  asteroids: readonly DrawableAsteroid[];
+  powerups: readonly Pick<PowerUp, 'alive' | 'type' | 'position' | 'radius' | 'lifetime'>[];
+  shots: readonly Pick<Shot, 'alive' | 'owner' | 'position' | 'radius' | 'charged' | 'velocity'>[];
+  ufos: readonly Pick<Ufo, 'alive' | 'position' | 'radius' | 'type' | 'blinkState'>[];
+  ufoShots: readonly Pick<UfoShot, 'alive' | 'position' | 'radius'>[];
+  players: readonly DrawableShip[];
+  pickupFlashes: readonly PickupFlash[];
+  particles: { readonly particles: readonly Particle[] };
+  volatileFlashes: readonly VolatileFlash[];
+  lightningFlashes: readonly LightningFlash[];
+  lasers: readonly Pick<LaserBeam, 'start' | 'end' | 'owner' | 'timer' | 'lifetime'>[];
+  isGameOver: boolean;
+}
+
+/**
+ * Optional colouring for more than two ships (online). `colorOf` gives a ship's colour by player number; without it, ships are
+ * white alone and blue / amber in co-op, as always.
+ */
+export interface WorldStyle {
+  colorOf(playerNumber: number): number;
+}
+
 /**
  * Everything is drawn procedurally into two Graphics objects that are cleared and refilled each
  * frame (one for the starfield, one for the playfield). That is a handful of GPU batches in total,
@@ -45,13 +97,13 @@ export function drawStarfield(g: Graphics, starfield: Starfield): void {
   g.fillStyle(WHITE, 1);
 }
 
-function asteroidColor(a: Asteroid): number {
+function asteroidColor(a: DrawableAsteroid): number {
   if (a.dying) return Math.floor(a.deathTimer * 30) % 2 === 1 ? WHITE : GREY_150;
   if (a.hitFlashTimer > 0) return WHITE;
   return archetypeConfig(a).color;
 }
 
-function drawAsteroid(g: Graphics, a: Asteroid): void {
+function drawAsteroid(g: Graphics, a: DrawableAsteroid): void {
   const color = asteroidColor(a);
   const x = a.position.x + a.shakeOffset.x;
   const y = a.position.y + a.shakeOffset.y;
@@ -64,7 +116,7 @@ function drawAsteroid(g: Graphics, a: Asteroid): void {
 }
 
 /** True during the red flashes in the last moments of a boost; driven by the boost timer so there are exactly three. */
-export function boostFlashRed(p: PlayerState): boolean {
+export function boostFlashRed(p: { boost: { active: boolean; timer: number } }): boolean {
   const t = p.boost.timer;
   return p.boost.active && t > 0 && t <= BOOST_FLASH_COUNT * BOOST_FLASH_PERIOD && t % BOOST_FLASH_PERIOD <= BOOST_FLASH_PERIOD / 2;
 }
@@ -73,7 +125,7 @@ export function boostFlashRed(p: PlayerState): boolean {
  * Ship colour by state, in the same priority order as the Python `Player.draw`. `base` replaces the plain white of a
  * ship with nothing special active, which is how the two ships of a co-op game are told apart.
  */
-export function shipColor(p: PlayerState, timeMs: number, base = WHITE): number {
+export function shipColor(p: DrawableShip, timeMs: number, base = WHITE): number {
   if (p.isRespawning) return Math.floor(timeMs / 100) % 2 === 0 ? RESPAWN_DIM : WHITE;
   if (p.megaPower.active) return rainbowColor(timeMs);
   if (p.boost.active) return boostFlashRed(p) ? BOOST_FLASH_RED : BOOST_MAGENTA;
@@ -82,10 +134,10 @@ export function shipColor(p: PlayerState, timeMs: number, base = WHITE): number 
   return base;
 }
 
-function drawPlayer(g: Graphics, p: PlayerState, timeMs: number, coop: boolean): void {
+function drawPlayer(g: Graphics, p: DrawableShip, timeMs: number, coop: boolean, style?: WorldStyle): void {
   if (p.lives <= 0) return;
 
-  const base = coop ? (PLAYER_BASE_COLOR[p.playerNumber - 1] ?? WHITE) : WHITE;
+  const base = style ? style.colorOf(p.playerNumber) : coop ? (PLAYER_BASE_COLOR[p.playerNumber - 1] ?? WHITE) : WHITE;
   const [nose, left, right] = shipTriangle(p);
   g.lineStyle(2, shipColor(p, timeMs, base), 1);
   g.strokeTriangle(nose.x, nose.y, left.x, left.y, right.x, right.y);
@@ -126,14 +178,14 @@ const UFO_SMALL_DIM = 0xc832c8;
 /** Python draws large UFOs with 3 lights and small ones with 2, at 60 % of the radius. */
 const UFO_LIGHTS: Record<Ufo['type'], number> = { large: 3, small: 2 };
 
-const lighten = (color: number, by: number): number =>
+export const lightenColor = (color: number, by: number): number =>
   (Math.min(255, ((color >> 16) & 0xff) + by) << 16) | (Math.min(255, ((color >> 8) & 0xff) + by) << 8) | Math.min(255, (color & 0xff) + by);
 
 /**
  * Python `UFO.draw`: a filled disc (green large / purple small, brighter on the blink), a lighter dome arc across its
  * upper half, a white outline and a few yellow lights that blink with it.
  */
-function drawUfo(g: Graphics, u: Ufo): void {
+function drawUfo(g: Graphics, u: Pick<Ufo, 'position' | 'radius' | 'type' | 'blinkState'>): void {
   const { x, y } = u.position;
   const r = u.radius;
   const large = u.type === 'large';
@@ -143,7 +195,7 @@ function drawUfo(g: Graphics, u: Ufo): void {
   g.fillCircle(x, y, r);
 
   // pygame's arc of the top half of a 2r x r box: the upper half of an ellipse r wide and r / 2 tall.
-  g.lineStyle(3, lighten(body, 50), 1);
+  g.lineStyle(3, lightenColor(body, 50), 1);
   g.beginPath();
   const segments = 16;
   for (let i = 0; i <= segments; i++) {
@@ -167,10 +219,14 @@ function drawUfo(g: Graphics, u: Ufo): void {
 }
 
 /** Glow, beam and core, each dimming to black as the beam's 0.3 s life runs out. In co-op Player 2's beam is orange. */
-function drawLaser(g: Graphics, laser: LaserBeam, coop: boolean): void {
+function drawLaser(g: Graphics, laser: WorldView['lasers'][number], coop: boolean, style?: WorldStyle): void {
   const fade = Math.max(0, 1 - laser.timer / laser.lifetime);
   const { start, end } = laser;
-  const [glow, beam] = LASER_COLORS[coop ? laser.owner - 1 : 0] ?? (LASER_COLORS[0] as readonly [number, number]);
+  const own = style?.colorOf(laser.owner);
+  const [glow, beam] =
+    own !== undefined
+      ? [own, lightenColor(own, 120)]
+      : (LASER_COLORS[coop ? laser.owner - 1 : 0] ?? (LASER_COLORS[0] as readonly [number, number]));
   g.lineStyle(9, scaleColor(glow, fade), 1);
   g.lineBetween(start.x, start.y, end.x, end.y);
   g.lineStyle(3, scaleColor(beam, fade), 1);
@@ -180,7 +236,7 @@ function drawLaser(g: Graphics, laser: LaserBeam, coop: boolean): void {
 }
 
 /** Redraws everything in the playfield. Shake is applied by the caller via the object's position. */
-export function drawWorld(g: Graphics, sim: GameSim, timeMs: number): void {
+export function drawWorld(g: Graphics, sim: WorldView, timeMs: number, style?: WorldStyle): void {
   g.clear();
 
   for (const a of sim.asteroids) if (a.alive) drawAsteroid(g, a);
@@ -193,7 +249,7 @@ export function drawWorld(g: Graphics, sim: GameSim, timeMs: number): void {
   // In co-op each ship's shots wear its colour, so friendly fire is easy to read.
   for (const s of sim.shots) {
     if (!s.alive) continue;
-    g.lineStyle(2, coop ? (PLAYER_BASE_COLOR[s.owner - 1] ?? WHITE) : WHITE, 1);
+    g.lineStyle(2, style ? style.colorOf(s.owner) : coop ? (PLAYER_BASE_COLOR[s.owner - 1] ?? WHITE) : WHITE, 1);
     g.strokeCircle(s.position.x, s.position.y, s.radius);
     if (s.charged) {
       // Keep the owner-coloured centre visible in co-op; the cyan halo and tail identify charge.
@@ -211,7 +267,7 @@ export function drawWorld(g: Graphics, sim: GameSim, timeMs: number): void {
   g.lineStyle(2, UFO_SHOT_RED, 1);
   for (const s of sim.ufoShots) if (s.alive) g.strokeCircle(s.position.x, s.position.y, s.radius);
 
-  for (const p of sim.players) drawPlayer(g, p, timeMs, coop);
+  for (const p of sim.players) drawPlayer(g, p, timeMs, coop, style);
 
   for (const flash of sim.pickupFlashes) {
     const t = flash.age / PICKUP_FLASH_DURATION;
@@ -284,5 +340,5 @@ export function drawWorld(g: Graphics, sim: GameSim, timeMs: number): void {
     }
   }
 
-  if (!sim.isGameOver) for (const laser of sim.lasers) drawLaser(g, laser, coop);
+  if (!sim.isGameOver) for (const laser of sim.lasers) drawLaser(g, laser, coop, style);
 }

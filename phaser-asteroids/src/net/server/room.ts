@@ -1,0 +1,514 @@
+import { PLAYER_RADIUS, SCREEN_HEIGHT, SCREEN_WIDTH } from '../../core/constants';
+import { GameSim, type SimEvent } from '../../core/game';
+import type { Vec2 } from '../../core/math';
+import { NO_INPUT, type PlayerInput, type PlayerState } from '../../core/player';
+import { seededRng } from '../../core/rng';
+import { FIXED_DT } from '../../replay/constants';
+import {
+  MAX_PLAYERS_PER_ROOM,
+  MAX_SEQ_JUMP,
+  SERVER_TICK_RATE,
+  SNAPSHOT_EVERY_TICKS,
+  decodeInput,
+  type InputTuple,
+  type MemberInfo,
+  type RoomInfo,
+  type RoomMode,
+  type RoomPhase,
+  type RoomSummary,
+  type RoundResult,
+  type ServerMessage,
+} from '../protocol';
+import { SnapshotEncoder } from '../snapshotCodec';
+
+/** Versus: what a ship earns for costing another ship a life with a shot or the Laser Beam. */
+export const SHIP_KILL_POINTS = 250;
+/** Versus: the bonus for being the last ship flying when a round ends. */
+export const LAST_STANDING_BONUS = 500;
+
+/** Queued input beyond this (100 ms) means the client's clock runs fast or it burst after a stall: the oldest commands are dropped. */
+const MAX_QUEUED_INPUTS = 6;
+const QUEUE_TRIM_TO = 2;
+/** A connected client that sends nothing for this long (a hidden tab, a frozen browser) lets go of its controls. */
+const INPUT_STARVE_TICKS = 15;
+
+export interface RoomTiming {
+  countdownTicks: number;
+  resultsTicks: number;
+  /** How long a dropped connection keeps its seat (and its ship) before the member is removed. */
+  disconnectGraceTicks: number;
+}
+
+export const DEFAULT_TIMING: RoomTiming = {
+  countdownTicks: 3 * SERVER_TICK_RATE,
+  resultsTicks: 8 * SERVER_TICK_RATE,
+  disconnectGraceTicks: 15 * SERVER_TICK_RATE,
+};
+
+/** Where a room's messages go. The server binds it to a member's current connection, if any. */
+export interface MemberLink {
+  send(message: ServerMessage | string): void;
+}
+
+interface QueuedInput {
+  seq: number;
+  input: PlayerInput;
+}
+
+export class Member {
+  /** The current connection; null while disconnected (the seat is kept for the grace period). */
+  link: MemberLink | null;
+  ship: number | null = null;
+  wins = 0;
+  /** Room tick at which the connection dropped; null while connected. */
+  disconnectedAt: number | null = null;
+  readonly queue: QueuedInput[] = [];
+  lastInput: PlayerInput = NO_INPUT;
+  /** Highest sequence number received from this member (-1: none). */
+  lastSeq = -1;
+  /** Highest sequence number applied by the simulation (-1: none). */
+  ack = -1;
+  /** Ticks in a row this member's queue was empty. */
+  starved = 0;
+
+  constructor(
+    readonly id: string,
+    readonly token: string,
+    public name: string,
+    readonly color: number,
+    link: MemberLink,
+    readonly joinOrder: number,
+  ) {
+    this.link = link;
+  }
+
+  get connected(): boolean {
+    return this.link !== null;
+  }
+}
+
+export interface RoomInit {
+  code: string;
+  mode: RoomMode;
+  public: boolean;
+  timing?: Partial<RoomTiming>;
+  /** Seeds every round's simulation (tests); random otherwise. */
+  seed?: number;
+  random?: () => number;
+}
+
+/** A violation the caller should count against the connection. */
+export type InputVerdict = 'ok' | 'ignored' | 'violation';
+
+/**
+ * One multiplayer room: its members, and while a round is on, the one authoritative `GameSim` every client watches. The room is
+ * stepped by `tick()`, exactly once per server tick (60 Hz); it never reads a clock, so tests can drive it tick by tick.
+ *
+ * Every member's ship is driven by exactly one input command per tick, taken in order from that member's queue (the client sends
+ * one per tick it simulates). An empty queue repeats the last command, so a late packet stalls nothing. The last applied sequence
+ * number goes back in every snapshot (`ack`) for the client to reconcile its prediction against.
+ */
+export class Room {
+  readonly code: string;
+  readonly public: boolean;
+  mode: RoomMode;
+  phase: RoomPhase = 'lobby';
+  round = 0;
+  phaseTicks = 0;
+  readonly members: Member[] = [];
+  sim: GameSim | null = null;
+  lastResult: RoundResult | null = null;
+  /** Ticks since the room was created. */
+  tickCount = 0;
+
+  private readonly timing: RoomTiming;
+  private readonly seed: number | undefined;
+  private readonly random: () => number;
+  private encoder = new SnapshotEncoder();
+  private pendingEvents: SimEvent[] = [];
+  private nextShip = 1;
+  private shipsAtStart = 0;
+  private joinCounter = 0;
+  private dirty = false;
+
+  constructor(init: RoomInit) {
+    this.code = init.code;
+    this.mode = init.mode;
+    this.public = init.public;
+    this.timing = { ...DEFAULT_TIMING, ...init.timing };
+    this.seed = init.seed;
+    this.random = init.random ?? Math.random;
+  }
+
+  get host(): Member | null {
+    return this.members.find((m) => m.connected) ?? this.members[0] ?? null;
+  }
+
+  get full(): boolean {
+    return this.members.length >= MAX_PLAYERS_PER_ROOM;
+  }
+
+  get empty(): boolean {
+    return this.members.length === 0;
+  }
+
+  memberById(id: string): Member | undefined {
+    return this.members.find((m) => m.id === id);
+  }
+
+  // --- membership -----------------------------------------------------------------------------------------------------------
+
+  /** Adds a member (the caller has checked `full`). In co-op a member who arrives mid-round flies at once; in versus they watch until the next round. */
+  addMember(id: string, token: string, name: string, link: MemberLink): Member {
+    const used = new Set(this.members.map((m) => m.color));
+    let color = 0;
+    while (used.has(color)) color++;
+    const member = new Member(id, token, name, color, link, this.joinCounter++);
+    this.members.push(member);
+    if (this.phase === 'playing' && this.mode === 'coop') this.giveShip(member);
+    this.dirty = true;
+    return member;
+  }
+
+  /** Removes a member at once (LEAVE, or the end of the disconnect grace). Their ship leaves the round; the host passes on. */
+  removeMember(member: Member, reason: 'left' | 'removed'): void {
+    const index = this.members.indexOf(member);
+    if (index < 0) return;
+    this.members.splice(index, 1);
+    if (member.ship !== null && this.sim) this.pendingEvents.push(...this.sim.removePlayer(member.ship));
+    member.ship = null;
+    member.link?.send({ t: 'left', reason });
+    member.link = null;
+    if (this.members.length === 0) {
+      this.sim = null;
+      this.phase = 'lobby';
+    } else if (this.phase === 'playing') {
+      this.checkRoundEnd();
+    }
+    this.dirty = true;
+  }
+
+  /** The member's connection dropped: their seat and ship stay (the ship drifts with no input) until they resume or the grace runs out. */
+  disconnect(member: Member): void {
+    if (!member.connected) return;
+    member.link = null;
+    member.disconnectedAt = this.tickCount;
+    member.queue.length = 0;
+    member.lastInput = NO_INPUT;
+    this.dirty = true;
+  }
+
+  /** A dropped member is back on a new connection, with everything they had. */
+  reconnect(member: Member, link: MemberLink): void {
+    member.link = link;
+    member.disconnectedAt = null;
+    member.queue.length = 0;
+    member.lastInput = NO_INPUT;
+    // The new connection numbers its inputs from scratch.
+    member.lastSeq = -1;
+    member.ack = -1;
+    this.dirty = true;
+  }
+
+  // --- host commands ----------------------------------------------------------------------------------------------------------
+
+  isHost(member: Member): boolean {
+    return this.host === member;
+  }
+
+  /** The host starts the first round from the lobby. */
+  start(): boolean {
+    if (this.phase !== 'lobby') return false;
+    this.beginCountdown();
+    return true;
+  }
+
+  setMode(mode: RoomMode): boolean {
+    if (this.phase !== 'lobby') return false;
+    this.mode = mode;
+    this.dirty = true;
+    return true;
+  }
+
+  // --- input ----------------------------------------------------------------------------------------------------------------
+
+  /**
+   * Queues a batch of commands, numbered `firstSeq`, `firstSeq + 1`, ... Commands the server already has (a duplicate or a replay)
+   * are skipped; a jump far ahead of what this connection has sent is a violation and is refused whole. The tuples were validated
+   * by `parseClientMessage`.
+   */
+  receiveInput(member: Member, firstSeq: number, commands: readonly InputTuple[]): InputVerdict {
+    if (!member.connected) return 'ignored';
+    if (member.lastSeq >= 0 && firstSeq > member.lastSeq + MAX_SEQ_JUMP) return 'violation';
+    let accepted = false;
+    commands.forEach((tuple, i) => {
+      const seq = firstSeq + i;
+      if (seq <= member.lastSeq) return;
+      const input = decodeInput(tuple);
+      if (!input) return;
+      member.queue.push({ seq, input });
+      member.lastSeq = seq;
+      accepted = true;
+    });
+    if (member.queue.length > MAX_QUEUED_INPUTS) {
+      const dropped = member.queue.splice(0, member.queue.length - QUEUE_TRIM_TO);
+      const last = dropped[dropped.length - 1];
+      if (last) {
+        member.ack = last.seq;
+        member.lastInput = last.input;
+      }
+    }
+    return accepted ? 'ok' : 'ignored';
+  }
+
+  /** This tick's input for a member's ship: the next queued command, else the last one again. A disconnected ship gets none. */
+  private nextInput(member: Member | undefined): PlayerInput {
+    if (!member || !member.connected) return NO_INPUT;
+    const next = member.queue.shift();
+    if (next) {
+      member.lastInput = next.input;
+      member.ack = next.seq;
+      member.starved = 0;
+    } else if (++member.starved > INPUT_STARVE_TICKS) {
+      member.lastInput = NO_INPUT;
+    }
+    return member.lastInput;
+  }
+
+  // --- the clock --------------------------------------------------------------------------------------------------------------
+
+  /** One server tick. */
+  tick(): void {
+    this.tickCount++;
+    this.expireDisconnected();
+    switch (this.phase) {
+      case 'lobby':
+        break;
+      case 'countdown':
+        if (--this.phaseTicks <= 0) this.beginRound();
+        break;
+      case 'playing':
+        this.stepRound();
+        break;
+      case 'results':
+        this.sim?.stepAll(FIXED_DT, []);
+        if (--this.phaseTicks <= 0) {
+          if (this.members.some((m) => m.connected)) this.beginCountdown();
+          else this.toLobby();
+        }
+        break;
+    }
+    if (this.sim && this.tickCount % SNAPSHOT_EVERY_TICKS === 0 && (this.phase === 'playing' || this.phase === 'results')) {
+      this.broadcastSnapshot();
+    }
+    if (this.dirty) {
+      this.dirty = false;
+      this.broadcastInfo();
+    }
+  }
+
+  private expireDisconnected(): void {
+    for (const member of this.members.slice()) {
+      if (member.disconnectedAt !== null && this.tickCount - member.disconnectedAt >= this.timing.disconnectGraceTicks) {
+        this.removeMember(member, 'removed');
+      }
+    }
+  }
+
+  private beginCountdown(): void {
+    this.phase = 'countdown';
+    this.phaseTicks = this.timing.countdownTicks;
+    this.dirty = true;
+  }
+
+  private toLobby(): void {
+    this.phase = 'lobby';
+    this.sim = null;
+    for (const m of this.members) m.ship = null;
+    this.dirty = true;
+  }
+
+  private beginRound(): void {
+    this.round++;
+    const versus = this.mode === 'versus';
+    const seed = this.seed !== undefined ? (this.seed + this.round) >>> 0 : Math.floor(this.random() * 2 ** 32) >>> 0;
+    this.sim = new GameSim({
+      rng: seededRng(seed),
+      roster: 'dynamic',
+      // `playerCount: 2` is "more than one ship": it is what lets friendly fire apply at all.
+      config: { playerCount: 2, livesMode: 'independent', friendlyFire: versus, speed: [1, 1] },
+      shipKillPoints: versus ? SHIP_KILL_POINTS : 0,
+      revives: !versus,
+      spawnPoint: (player, sim) => safestSpawn(player, sim),
+    });
+    this.encoder = new SnapshotEncoder();
+    this.pendingEvents = [];
+    this.nextShip = 1;
+    for (const member of this.members) {
+      member.ship = null;
+      if (member.connected) this.giveShip(member);
+    }
+    this.shipsAtStart = this.sim.players.length;
+    this.phase = 'playing';
+    this.phaseTicks = 0;
+    this.dirty = true;
+  }
+
+  private giveShip(member: Member): void {
+    if (!this.sim) return;
+    const number = this.nextShip++;
+    this.sim.addPlayer(number);
+    member.ship = number;
+    // Inputs queued before the ship existed (lobby, countdown) are stale.
+    member.queue.length = 0;
+    member.lastInput = NO_INPUT;
+    this.dirty = true;
+  }
+
+  private stepRound(): void {
+    const sim = this.sim;
+    if (!sim) return;
+    const byShip = new Map<number, Member>();
+    for (const m of this.members) if (m.ship !== null) byShip.set(m.ship, m);
+    const inputs = sim.players.map((p) => this.nextInput(byShip.get(p.playerNumber)));
+    this.pendingEvents.push(...sim.stepAll(FIXED_DT, inputs));
+    this.checkRoundEnd();
+  }
+
+  /** Versus ends when one ship is left of a round that started with several; any round ends when every ship is out. */
+  private checkRoundEnd(): void {
+    const sim = this.sim;
+    if (!sim || this.phase !== 'playing') return;
+    if (!sim.isGameOver && this.mode === 'versus' && this.shipsAtStart >= 2) {
+      const alive = sim.players.filter((p) => p.lives > 0);
+      if (alive.length <= 1) {
+        const survivor = alive[0];
+        if (survivor) survivor.score += LAST_STANDING_BONUS;
+        this.pendingEvents.push(...sim.finish('last_ship_standing'));
+      }
+    }
+    if (sim.players.length === 0 && !sim.isGameOver) this.pendingEvents.push(...sim.finish('all_eliminated'));
+    if (sim.isGameOver) this.endRound();
+  }
+
+  private endRound(): void {
+    const sim = this.sim;
+    if (!sim) return;
+    const memberOf = (p: PlayerState): Member | undefined => this.members.find((m) => m.ship === p.playerNumber);
+    const standings = sim.players
+      .map((p) => ({ p, m: memberOf(p) }))
+      .filter((e): e is { p: PlayerState; m: Member } => e.m !== undefined)
+      .map(({ p, m }) => ({ id: m.id, name: m.name, color: m.color, score: p.score, survived: p.lives > 0 }))
+      .sort((a, b) => Number(b.survived && this.mode === 'versus') - Number(a.survived && this.mode === 'versus') || b.score - a.score);
+    const winner = standings[0] ?? null;
+    if (winner) {
+      const member = this.memberById(winner.id);
+      if (member) member.wins++;
+    }
+    this.lastResult = {
+      round: this.round,
+      reason: sim.gameOverReason ?? 'all_eliminated',
+      standings,
+      winnerId: winner?.id ?? null,
+    };
+    this.phase = 'results';
+    this.phaseTicks = this.timing.resultsTicks;
+    this.dirty = true;
+  }
+
+  // --- what clients see -----------------------------------------------------------------------------------------------------
+
+  info(): RoomInfo {
+    const host = this.host;
+    return {
+      code: this.code,
+      mode: this.mode,
+      phase: this.phase,
+      public: this.public,
+      round: this.round,
+      phaseTicks: Math.max(0, this.phaseTicks),
+      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      lastResult: this.lastResult,
+      members: this.members.map((m): MemberInfo => ({
+        id: m.id,
+        name: m.name,
+        color: m.color,
+        ship: m.ship,
+        connected: m.connected,
+        host: m === host,
+        wins: m.wins,
+      })),
+    };
+  }
+
+  summary(): RoomSummary {
+    return {
+      code: this.code,
+      mode: this.mode,
+      phase: this.phase,
+      players: this.members.length,
+      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      host: this.host?.name ?? '',
+    };
+  }
+
+  /** Sends the room's state to every connected member now (membership, phase, host, results). */
+  broadcastInfo(): void {
+    const room = this.info();
+    for (const m of this.members) m.link?.send({ t: 'room', room, you: m.id });
+  }
+
+  /** Marks the room state as changed: it goes out at the end of this tick. */
+  touch(): void {
+    this.dirty = true;
+  }
+
+  private broadcastSnapshot(): void {
+    const sim = this.sim;
+    if (!sim) return;
+    const colorOf = new Map<number, number>();
+    for (const m of this.members) if (m.ship !== null) colorOf.set(m.ship, m.color);
+    const world = this.encoder.encodeWorld(sim, (n) => colorOf.get(n) ?? 0, this.pendingEvents);
+    this.pendingEvents = [];
+    // The world is serialised once; only the header (ack, your own ship) differs per member.
+    const shared = JSON.stringify(world).slice(1);
+    for (const m of this.members) {
+      if (!m.link) continue;
+      const me = m.ship !== null ? (sim.playerByNumber(m.ship) ?? null) : null;
+      const header = `{"t":"snap","tick":${this.tickCount},"round":${this.round},"ack":${m.ack},"me":${JSON.stringify(me)},`;
+      m.link.send(header + shared);
+    }
+  }
+}
+
+/**
+ * Online spawn points: eight places on an ellipse around the middle of the field. A ship joins (and respawns) at the one farthest
+ * from every asteroid, UFO, enemy shot and other ship, so a respawn never lands in the middle of the action if anywhere else is calmer.
+ */
+export const ONLINE_SPAWNS: readonly Vec2[] = Array.from({ length: 8 }, (_, i) => {
+  const angle = (Math.PI * 2 * i) / 8 + Math.PI / 8;
+  return { x: Math.round(SCREEN_WIDTH / 2 + Math.cos(angle) * SCREEN_WIDTH * 0.3), y: Math.round(SCREEN_HEIGHT / 2 + Math.sin(angle) * SCREEN_HEIGHT * 0.3) };
+});
+
+export function safestSpawn(player: PlayerState, sim: GameSim): Vec2 {
+  const hazards: Array<{ position: Vec2; radius: number }> = [
+    ...sim.asteroids.filter((a) => a.alive && !a.dying),
+    ...sim.ufos.filter((u) => u.alive),
+    ...sim.ufoShots.filter((s) => s.alive),
+    ...sim.players.filter((p) => p !== player && p.lives > 0),
+  ];
+  let best = ONLINE_SPAWNS[0] as Vec2;
+  let bestClearance = -Infinity;
+  for (const spot of ONLINE_SPAWNS) {
+    let clearance = Infinity;
+    for (const h of hazards) {
+      clearance = Math.min(clearance, Math.hypot(h.position.x - spot.x, h.position.y - spot.y) - h.radius - PLAYER_RADIUS);
+    }
+    // Strictly better only: ties keep the earlier spot, so the choice never depends on anything but the world.
+    if (clearance > bestClearance) {
+      best = spot;
+      bestClearance = clearance;
+    }
+  }
+  return { x: best.x, y: best.y };
+}

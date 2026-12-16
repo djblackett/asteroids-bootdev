@@ -118,8 +118,11 @@ export type SimEvent =
   | { type: 'asteroid_hit'; position: Vec2 }
   | { type: 'powerup_dropped'; powerType: PowerUpType }
   | { type: 'powerup_collected'; powerType: PowerUpType; player?: number }
-  /** A ship lost a life (shield and respawn protection absorb silently). `livesLeft` is the player's, or the team's pool. */
-  | { type: 'player_hit'; livesLeft: number; source?: HitSource; player?: number }
+  /**
+   * A ship lost a life (shield and respawn protection absorb silently). `livesLeft` is the player's, or the team's pool. `by` is the
+   * player who was paid for it (online versus only, see `GameSimOptions.shipKillPoints`).
+   */
+  | { type: 'player_hit'; livesLeft: number; source?: HitSource; player?: number; by?: number }
   /** A player lost their last life while the teammate plays on (a run's last death is `game_over` instead). */
   | { type: 'player_eliminated'; player: number }
   /** `player` came back with `REVIVE_LIVES` lives because `by` picked up a Revive. */
@@ -133,7 +136,8 @@ export type SimEvent =
   /** `score` is the team total (the only score in a one-player game); `scores` has one entry per player. */
   | { type: 'game_over'; score: number; scores?: number[]; reason?: GameOverReason };
 
-export type GameOverReason = 'all_eliminated' | 'shared_lives_exhausted';
+/** `last_ship_standing` only ends an online versus round (see `GameSim.finish`); local games never produce it. */
+export type GameOverReason = 'all_eliminated' | 'shared_lives_exhausted' | 'last_ship_standing';
 
 export type GamePhase = 'playing' | 'gameOver';
 
@@ -179,6 +183,17 @@ export interface GameSimOptions {
   laserHitsUfos?: boolean;
   /** Players, lives mode, friendly fire and speed handicaps; the default is the classic one-player game. */
   config?: Partial<GameConfig>;
+  /**
+   * `fixed` (default): the one or two ships of `config.playerCount`, for the whole run. `dynamic` (online rooms): the run starts with
+   * no ships and they come and go with `addPlayer` / `removePlayer`. `player` is then a placeholder that is never in `players`.
+   */
+  roster?: 'fixed' | 'dynamic';
+  /** Where a ship joins and respawns. Default: the classic one- and two-player spawn points. */
+  spawnPoint?: (player: PlayerState, sim: GameSim) => Vec2;
+  /** Points paid to the shooter when friendly fire costs another ship a life (online versus). Default 0: nobody is paid. */
+  shipKillPoints?: number;
+  /** False: Revive pickups never drop (online versus, where there are no teammates). Default true. */
+  revives?: boolean;
 }
 
 /**
@@ -247,16 +262,26 @@ export class GameSim {
 
   private events: SimEvent[] = [];
   private readonly laserHitsUfos: boolean;
+  private readonly spawnPoint: ((player: PlayerState, sim: GameSim) => Vec2) | null;
+  private readonly shipKillPoints: number;
+  private readonly revives: boolean;
 
   constructor(options: GameSimOptions = {}) {
     this.rng = options.rng ?? defaultRng;
     this.laserHitsUfos = options.laserHitsUfos ?? LASER_HITS_UFOS;
     this.config = resolveGameConfig({ ...DEFAULT_GAME_CONFIG, ...options.config });
     this.startCooldown = options.startCooldown ?? GAME_START_COOLDOWN;
+    this.spawnPoint = options.spawnPoint ?? null;
+    this.shipKillPoints = options.shipKillPoints ?? 0;
+    this.revives = options.revives ?? true;
 
     const shared = this.config.livesMode === 'shared';
     const lives = shared ? SHARED_LIVES_POOL : undefined;
-    if (this.config.playerCount === 1) {
+    if (options.roster === 'dynamic') {
+      // Never in `players`: it only keeps `player` non-null for the local game's code paths. Out of lives, so it never acts.
+      this.player = createPlayer(PLAYER_START_X, PLAYER_START_Y, 0, 1, 0);
+      this.player2 = null;
+    } else if (this.config.playerCount === 1) {
       this.player = createPlayer(PLAYER_START_X, PLAYER_START_Y, 1, this.config.speed[0]);
       this.player2 = null;
     } else {
@@ -264,7 +289,7 @@ export class GameSim {
       this.player = createPlayer(s1.x, s1.y, 1, this.config.speed[0], lives);
       this.player2 = createPlayer(s2.x, s2.y, 2, this.config.speed[1], lives);
     }
-    this.players = this.player2 ? [this.player, this.player2] : [this.player];
+    this.players = options.roster === 'dynamic' ? [] : this.player2 ? [this.player, this.player2] : [this.player];
     this.sparkTimers = this.players.map(() => 0);
     this.starfield = new Starfield(this.rng);
     this.ufoSpawner = createUfoSpawner(options.ufos ?? true);
@@ -292,8 +317,47 @@ export class GameSim {
     return this.players.reduce((sum, p) => sum + p.score, 0);
   }
 
-  playerByNumber(number: number): PlayerState {
-    return this.players.find((p) => p.playerNumber === number) ?? this.player;
+  /** The ship with that player number, or null once it has left (an online player's shots outlive them and then pay nobody). */
+  playerByNumber(number: number): PlayerState | null {
+    return this.players.find((p) => p.playerNumber === number) ?? null;
+  }
+
+  /**
+   * Online rooms: a ship joins the run in progress at its spawn point, with full lives and the usual respawn protection.
+   * `number` must be new to this simulation (it is what shots and beams remember as their owner).
+   */
+  addPlayer(number: number): PlayerState {
+    if (!Number.isInteger(number) || number < 1) throw new Error(`invalid player number ${number}`);
+    if (this.players.some((p) => p.playerNumber === number)) throw new Error(`player ${number} is already in the run`);
+    const player = createPlayer(0, 0, number);
+    const spawn = this.spawnFor(player);
+    respawnPlayer(player, spawn.x, spawn.y);
+    this.players.push(player);
+    this.sparkTimers.push(0);
+    return player;
+  }
+
+  /**
+   * Online rooms: a ship leaves. Its shots and beams already in flight stay in the world but pay nobody. If everyone still in the
+   * run is out of lives, that ends it. @returns what that caused (a `game_over`, or nothing).
+   */
+  removePlayer(number: number): SimEvent[] {
+    this.events = [];
+    const index = this.players.findIndex((p) => p.playerNumber === number);
+    if (index < 0) return this.events;
+    this.players.splice(index, 1);
+    this.sparkTimers.splice(index, 1);
+    if (this.phase === 'playing' && this.players.length > 0 && this.players.every((p) => p.lives <= 0)) {
+      this.triggerGameOver('all_eliminated');
+    }
+    return this.events;
+  }
+
+  /** Ends the run now (an online versus round with one ship left). No-op once it is over. */
+  finish(reason: GameOverReason): SimEvent[] {
+    this.events = [];
+    if (this.phase === 'playing') this.triggerGameOver(reason);
+    return this.events;
   }
 
   /** The player a UFO at `from` shoots at: the nearest one that is alive and not under respawn protection (Player 1 on a tie). */
@@ -313,7 +377,7 @@ export class GameSim {
 
   /** True while a player is out of lives (independent lives), a teammate is alive to collect it, and no Revive is lying around. */
   get reviveEligible(): boolean {
-    if (this.players.length < 2 || this.config.livesMode !== 'independent' || this.reviveOnField) return false;
+    if (!this.revives || this.players.length < 2 || this.config.livesMode !== 'independent' || this.reviveOnField) return false;
     return this.players.some((p) => p.lives <= 0) && this.players.some((p) => p.lives > 0);
   }
 
@@ -327,11 +391,15 @@ export class GameSim {
    * `input` is Player 1's controls, `input2` Player 2's (ignored in a one-player game).
    */
   step(frameDt: number, input: PlayerInput = NO_INPUT, input2: PlayerInput = NO_INPUT): SimEvent[] {
+    return this.stepAll(frameDt, [input, input2]);
+  }
+
+  /** `step` for any number of ships: `inputs[i]` drives `players[i]` (missing entries are no input). */
+  stepAll(frameDt: number, inputs: readonly PlayerInput[]): SimEvent[] {
     this.events = [];
     const dt = Math.min(Math.max(frameDt, 0), MAX_FRAME_DT);
     if (dt === 0) return this.events;
 
-    const inputs = [input, input2];
     const steps = Math.ceil(dt / MAX_SUBSTEP_DT);
     const sub = dt / steps;
     for (let i = 0; i < steps; i++) {
@@ -538,10 +606,13 @@ export class GameSim {
   }
 
   /** One hit on a ship from `source`. @returns what happened to it, or 'game_over' if that ended the run. */
-  private hurt(player: PlayerState, source: HitSource): DamageResult | 'game_over' {
+  private hurt(player: PlayerState, source: HitSource, by: PlayerState | null = null): DamageResult | 'game_over' {
     const result = takeDamage(player);
     if (result !== 'life_lost') return result;
-    return this.afterLifeLost(player, source) ? 'life_lost' : 'game_over';
+    // Online versus pays the shooter before the hit is reported, so a run-ending kill is in the final scores.
+    const paid = by && by !== player && this.shipKillPoints > 0 ? by : null;
+    if (paid) paid.score += this.shipKillPoints;
+    return this.afterLifeLost(player, source, paid) ? 'life_lost' : 'game_over';
   }
 
   /**
@@ -549,9 +620,15 @@ export class GameSim {
    * In a shared-lives game the pool is every ship's `lives` kept in step, so any loss costs the team one life and the
    * run ends when the pool is empty. @returns false if the run ended.
    */
-  private afterLifeLost(player: PlayerState, source: HitSource): boolean {
+  private afterLifeLost(player: PlayerState, source: HitSource, paid: PlayerState | null): boolean {
     if (this.config.livesMode === 'shared') for (const p of this.players) p.lives = player.lives;
-    this.events.push({ type: 'player_hit', livesLeft: player.lives, source, player: player.playerNumber });
+    this.events.push({
+      type: 'player_hit',
+      livesLeft: player.lives,
+      source,
+      player: player.playerNumber,
+      ...(paid ? { by: paid.playerNumber } : {}),
+    });
     if (player.lives > 0) {
       const spawn = this.spawnFor(player);
       respawnPlayer(player, spawn.x, spawn.y);
@@ -569,6 +646,7 @@ export class GameSim {
   }
 
   private spawnFor(player: PlayerState): Vec2 {
+    if (this.spawnPoint) return this.spawnPoint(player, this);
     return PLAYER_SPAWNS[player.playerNumber - 1] ?? (PLAYER_SPAWNS[0] as Vec2);
   }
 
@@ -603,7 +681,7 @@ export class GameSim {
         shot.alive = false;
         const owner = this.playerByNumber(shot.owner);
         this.hitAsteroid(asteroid, owner);
-        if (shot.charged) this.chainLightning(asteroid, owner);
+        if (shot.charged && owner) this.chainLightning(asteroid, owner);
         break;
       }
     }
@@ -771,14 +849,14 @@ export class GameSim {
       for (const player of this.players) {
         if (player.playerNumber === shot.owner || player.lives <= 0 || !circlesOverlap(player, shot)) continue;
         shot.alive = false;
-        if (this.hurt(player, 'friendly_shot') === 'game_over') return false;
+        if (this.hurt(player, 'friendly_shot', this.playerByNumber(shot.owner)) === 'game_over') return false;
         break;
       }
     }
     for (const laser of this.lasers) {
       for (const player of this.players) {
         if (player.playerNumber === laser.owner || player.lives <= 0) continue;
-        if (laserHits(laser, player) && this.hurt(player, 'friendly_laser') === 'game_over') return false;
+        if (laserHits(laser, player) && this.hurt(player, 'friendly_laser', this.playerByNumber(laser.owner)) === 'game_over') return false;
       }
     }
     return true;
@@ -832,10 +910,11 @@ export class GameSim {
    * and one guaranteed ordinary power-up (never MEGA POWER; a Revive instead when one is needed). Callers check
    * `ufo.alive` first, which is what stops a UFO being destroyed, paid or dropped for twice.
    */
-  private destroyUfo(ufo: Ufo, scorer: PlayerState): void {
+  private destroyUfo(ufo: Ufo, scorer: PlayerState | null): void {
     ufo.alive = false;
-    const points = UFO_STATS[ufo.type].points;
-    scorer.score += points;
+    // A ship that has left the run (online) is paid nothing; everything else about the kill is the same.
+    const points = scorer ? UFO_STATS[ufo.type].points : 0;
+    if (scorer) scorer.score += points;
     this.addScreenShake(UFO_DESTROY_SHAKE);
     emitBurst(this.particles, ufo.position.x, ufo.position.y, UFO_DESTROY_PARTICLES, this.rng);
     const drop = createPowerUp(ufo.position.x, ufo.position.y, chooseOrdinaryDrop(this.rng, this.reviveEligible), this.rng);
@@ -846,7 +925,7 @@ export class GameSim {
       points,
       radius: ufo.radius,
       position: { ...ufo.position },
-      player: scorer.playerNumber,
+      ...(scorer ? { player: scorer.playerNumber } : {}),
     });
     this.events.push({ type: 'powerup_dropped', powerType: drop.type });
   }

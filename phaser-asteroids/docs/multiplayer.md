@@ -1,0 +1,167 @@
+# Online multiplayer
+
+Real-time online play for 2 to 8 ships in a room, run by a server that owns the game. Browsers send only what their player is
+pressing. Everything else (movement, shots, asteroids, UFOs, pickups, collisions, damage, deaths, scores and round results) is
+decided by the server's `GameSim` and sent back as snapshots.
+
+**Status:** works locally and on a LAN. Nothing is deployed. Release builds hide the ONLINE button unless they are built with
+`VITE_MP_URL` (see [Hosting](#hosting)).
+
+## Running it
+
+```bash
+npm run mp:server     # builds dist-mp/server.js and serves ws://localhost:8790/mp (GET /health for stats)
+npm run dev           # dev builds always show ONLINE on the title screen
+```
+
+Open the game in several tabs or browsers. **ONLINE** → enter a name → **CREATE CO-OP** or **CREATE VERSUS**. Others join with the
+4-letter code or the invite link (`?room=CODE`). The host presses **START**.
+
+| Setting | Where | Default |
+| --- | --- | --- |
+| Server URL the client uses | `?mp=ws://host:port/mp`, else `VITE_MP_URL` at build time | `ws(s)://<page host>:8790/mp` |
+| Show ONLINE in a production build | `VITE_MP_URL` set, or `?online` / `?room=` / `?mp=` in the URL | hidden |
+| Port / bind address | `MP_PORT`, `MP_HOST` | 8790, all interfaces |
+| Allowed page origins | `MP_ALLOWED_ORIGINS` (comma-separated) | any origin |
+| Connections per IP | `MP_MAX_PER_IP` | 16 |
+| Also serve the built game | `MP_STATIC=dist` (one port for page and socket) | off |
+| Seat kept for a dropped player | `MP_GRACE_SECONDS` | 15 |
+| Results screen | `MP_RESULTS_SECONDS` | 8 |
+| Logging | `MP_LOG=0` silences it | on |
+
+For a LAN game: `npm run build`, then `MP_STATIC=dist npm run mp:server`, and open `http://<this machine's IP>:8790/` on each device.
+
+## How it fits the existing game
+
+The audit found the game already well split for this:
+
+- `src/core/` (`GameSim` and friends) is Phaser-free, deterministic for a given RNG, and steps at a fixed 60 Hz through the replay
+  system's `FixedStepRunner`. The frozen ranked rules engines and their fixtures guard its behaviour.
+- `GameScene` only reads input, steps the sim and draws it with `drawWorld` (`src/render/worldRenderer.ts`).
+- Input is already an intent (`PlayerInput`: rotate, thrust, fire, laser, boost, steer), built by `readPlayerInputs` from keyboard,
+  gamepad and touch.
+
+So online play runs the same simulation, without a second copy:
+
+| Piece | Reused | Added |
+| --- | --- | --- |
+| Simulation | `GameSim` with all its rules | `roster: 'dynamic'` (`addPlayer` / `removePlayer`), `stepAll` for any number of ships, `spawnPoint` hook, `shipKillPoints`, `revives`, `finish()` |
+| Timing | `FixedStepRunner`, `FIXED_DT`, `seededRng` | server tick pump in `multiplayer/server.ts` |
+| Input | `readPlayerInputs`, `keySchemesFor`, touch and gamepads | compact input tuples (`encodeInput` / `decodeInput`) |
+| Drawing | `drawWorld`, particles, starfield, HUD widgets | `WorldView` interface so a snapshot can be drawn; 8-colour `ONLINE_PALETTE` |
+| Names | `sanitizeNickname`, remembered nickname | |
+
+Local single-player and two-player games take the old code paths: the new options are all opt-in, and the frozen rules fixtures and
+the existing browser suites still pass.
+
+## Architecture
+
+```text
+browser (OnlineScene)                                server (multiplayer/server.ts → GameServer → Room → GameSim)
+  keys / pad / touch → PlayerInput                     60 Hz tick
+  predict own ship (updatePlayer) ── in {seq, cmds} ──▶  queue per player → one command per tick → GameSim.stepAll
+  interpolate everyone else 100 ms behind ◀── snap ───  every 2nd tick (30 Hz): world + events + your ack and ship
+  draw with drawWorld                                   rooms, members, modes, rounds, results, resume, host migration
+```
+
+- `src/net/protocol.ts`: message types and the strict parser every client message goes through.
+- `src/net/snapshotCodec.ts`: stable entity ids and compact tuple encoding of the world.
+- `src/net/server/room.ts`: a room's members, input queues, round lifecycle, scoring and spawn choice.
+- `src/net/server/gameServer.ts`: sessions, handshake and resume, rate limits, rooms, transport-independent (tests drive it directly).
+- `multiplayer/server.ts`: Node host: HTTP + `ws`, origin and per-IP checks, `/health`, optional static files, tick pump.
+- `src/net/client/`: `NetConnection` (socket, ping, auto-resume), `OnlineGame` (prediction, reconciliation, interpolation,
+  events), `ServerClock` / `SnapshotBuffer`, `serverUrl`.
+- `src/scenes/OnlineScene.ts` and `src/ui/onlineLobby.ts` (+ `online.css`): the scene and the DOM lobby.
+
+### Rooms and rounds
+
+`lobby → countdown (3 s) → playing → results (8 s) → countdown …`. Each round is a fresh `GameSim` with a new seed.
+
+- **Co-op**: no friendly fire, Revive pickups drop as in local co-op. A player who joins mid-round flies straight away. The round ends
+  when every ship is out; the best score wins.
+- **Versus**: friendly fire on, 250 points per life you take, 500 to the last ship standing, which ends the round. Mid-round joiners
+  spectate until the next round.
+- Ships spawn at the free point (of 8 round the arena) farthest from asteroids, UFOs, UFO shots and other ships.
+- The room closes when its last member leaves. The host is always the earliest-joined member who is still connected, so if the host
+  leaves or drops, the role passes on (and comes back if they resume).
+
+### Netcode
+
+- **Inputs**: the client sends a command for every 60 Hz tick in batches of 2, numbered. The server applies one per tick per player.
+  If a player falls behind it trims the queue; if their inputs stop (hidden tab, stall) it stops repeating the last one after
+  15 ticks.
+- **Snapshots**: 30 per second, with the last input seq the server applied (`ack`) and that player's ship id.
+- **Prediction**: your own ship runs locally through the same `updatePlayer` the server uses. On each snapshot the client starts
+  from the server's ship, replays the unacknowledged inputs and smooths away any small error (over 60 px snaps instead). Your own
+  new shots are drawn ahead by the number of unacknowledged ticks.
+- **Interpolation**: everything else is drawn 6 ticks (100 ms) behind the estimated server time, between the two snapshots around
+  it. Sounds, haptics and kill-feed lines from server events are released at that same delayed time, so they match what you see.
+- **Drops**: a dropped player's seat and ship stay for the grace period (shown as AWAY). The client reconnects by itself with its
+  resume token and keeps the same ship. Reloading the tab resumes the same way (the token is in `sessionStorage`).
+
+## Protocol (version 1)
+
+JSON over WebSocket, one message per frame, at most 4096 bytes. Client → server:
+
+| `t` | Fields | Notes |
+| --- | --- | --- |
+| `hello` | `v`, `name`, `token?` | must be first, within 5 s; `token` resumes a seat |
+| `list` | | public rooms |
+| `create` | `mode` (`coop` / `versus`), `public` | |
+| `join` | `code` | 4 letters, no I or O |
+| `leave`, `start`, `mode` | | `start` / `mode`: host only |
+| `in` | `s` (seq of first command), `c` (up to 8 input tuples) | |
+| `ping` | `c` (client clock) | |
+
+Server → client: `welcome` (id, resume token, tick rate), `rooms`, `room` (room info and your id), `left` (reason), `error`
+(code, message), `pong`, `snap`.
+
+## Security
+
+The client can only say what its player is pressing; it cannot set positions, scores, lives, hits or anything else.
+
+- Every message goes through `parseClientMessage`: unknown types, extra-large or malformed messages, non-finite numbers, unknown
+  button bits and out-of-range values are rejected or clamped. Input seqs may only move forward, by at most 600.
+- Per-session token-bucket rate limit (burst 90, 60/s). Each bad or over-limit message is a strike; 30 strikes closes the socket
+  (1008). Too-large frames close with 1009.
+- Handshake timeout 5 s, idle timeout 20 s; caps on sessions (1000), rooms (200), players per room (8), connections per IP (16).
+- Origin allowlist (`MP_ALLOWED_ORIGINS`), `maxPayload` 4096, no compression.
+- Names go through the leaderboard's `sanitizeNickname`; the lobby writes all text with `textContent`.
+- Resume tokens are random 128-bit values, sent only to their owner, and only resume a seat that still exists.
+
+## Tests
+
+```bash
+npm run test:multiplayer   # Vitest: multiplayer/tests (also part of `npm test`)
+npm run test:online        # build + 4 real browsers (Playwright) against a real server
+```
+
+`multiplayer/tests/`:
+
+- `consistency`: every client gets the same world; ids are stable; acks and `me` are right.
+- `combat`: shots destroy asteroids and pay the shooter; versus kills and the last-standing bonus; no friendly fire in co-op.
+- `lifecycle`: join, leave and rejoin; countdown, rounds, results, next round; respawns; mid-round joiners.
+- `disconnect`: grace period, resume, expiry, host migration, room close.
+- `validation`: malformed and hostile messages, rate limits, caps.
+- `roster`: the core's dynamic roster, the codec and the timeline.
+- `e2e`: four `NetConnection` + `OnlineGame` clients against the real Node host, including drop and resume.
+
+`scripts/online.mjs` drives four Chromium pages through the real UI: create, join by invite link, start, fly and shoot, then checks
+that all four draw the same world. It also checks that prediction answers in under 3 frames, and covers reload-resume, tab close,
+the host leaving, and that single-player still starts. Screenshots go to `scripts/.smoke-output/online-*.png`.
+
+The existing co-op suite's stress check ("stays smooth", average frame under 25 ms) is borderline on slow software-WebGL hosts
+with or without this work; the baseline comparison is in [test-performance.md](test-performance.md).
+
+## Hosting
+
+Not decided. The game itself is on Cloudflare Pages, which cannot run this long-lived Node WebSocket server. Two options:
+
+- **A small VM or container** running `node dist-mp/server.js` behind TLS (`wss://`), with `MP_ALLOWED_ORIGINS` set to the game's
+  origins. This is the least work: the server is ready as it is.
+- **Cloudflare Durable Objects**, one object per room. `GameServer` and `Room` don't depend on `ws`; they talk through a small
+  `Transport` interface. But the tick pump and session routing would need porting, and Durable Object pricing for a 60 Hz loop needs
+  checking.
+
+Either way, build the web game with `VITE_MP_URL=wss://…/mp` to show ONLINE in release builds. The Android build needs the same
+variable.

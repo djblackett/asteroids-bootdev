@@ -1,0 +1,532 @@
+import Phaser from 'phaser';
+import { getAudio, type AudioDirector } from '../audio/phaserAudio';
+import { SCREEN_HEIGHT, SCREEN_WIDTH } from '../core/constants';
+import type { SimEvent } from '../core/game';
+import { NO_INPUT, type PlayerInput } from '../core/player';
+import { defaultRng } from '../core/rng';
+import { Starfield } from '../core/starfield';
+import { getHaptics } from '../haptics/gameHaptics';
+import type { HapticManager } from '../haptics/hapticManager';
+import { getGamepadHub } from '../input/gameGamepads';
+import { getHeldKeys } from '../input/gameKeys';
+import { getInputMode, getTouchControls } from '../input/gameTouch';
+import type { GamepadHub } from '../input/gamepadHub';
+import type { HeldKeys } from '../input/heldKeys';
+import { createKeyPressRouter } from '../input/keyPress';
+import { keySchemesFor } from '../input/keyboardControls';
+import { readPlayerInputs } from '../input/playerInputs';
+import type { TouchControls } from '../input/touchControls';
+import { ConnectionError, NetConnection } from '../net/client/connection';
+import { OnlineGame, type OnlineFrame } from '../net/client/onlineGame';
+import { inviteLink, multiplayerUrl } from '../net/client/serverUrl';
+import { SERVER_TICK_RATE, normalizeRoomCode, type ServerMessage } from '../net/protocol';
+import { nativeBack } from '../platform/nativeBack';
+import { lastNickname, rememberNickname } from '../ranked/localScores';
+import { sanitizeNickname } from '../ranked/nickname';
+import { toCss } from '../render/colors';
+import { ONLINE_PALETTE, drawStarfield, drawWorld } from '../render/worldRenderer';
+import { AbilityHud, CachedText, ComboHud, KillStreakBanner } from '../ui/hud';
+import { OnlineLobby, type LobbyModel, type LobbyScreen } from '../ui/onlineLobby';
+import { addText, COLORS } from '../ui/text';
+import { abilityLabels } from '../ui/touchLabels';
+import { SCENE_ONLINE, SCENE_START } from './keys';
+
+const TOKEN_KEY = 'asteroids.onlineSeat';
+const FEED_LINES = 5;
+const FEED_MS = 6000;
+
+interface FeedLine {
+  text: string;
+  color: string;
+  at: number;
+}
+
+/** Session storage for the resume token: a reload of this tab gets its seat back; another tab is another player. */
+function seatStorage(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Online play. The scene owns the connection, the lobby panels (DOM, see ui/onlineLobby.ts) and the drawing; `OnlineGame` owns
+ * everything about the network (prediction, interpolation). The world is whatever the server says it is: this scene only sends
+ * the local controls and draws.
+ */
+export class OnlineScene extends Phaser.Scene {
+  /** For browser tests (`?debug`): the live client. */
+  online: OnlineGame | null = null;
+  conn: NetConnection | null = null;
+
+  private lobby!: OnlineLobby;
+  private starfield!: Starfield;
+  private starGfx!: Phaser.GameObjects.Graphics;
+  private worldGfx!: Phaser.GameObjects.Graphics;
+  private held!: HeldKeys;
+  private pads!: GamepadHub;
+  private touch!: TouchControls;
+  private touchUi = false;
+  private audio!: AudioDirector;
+  private haptics!: HapticManager;
+  private abilityHud!: AbilityHud;
+  private comboHud!: ComboHud;
+  private streakBanner!: KillStreakBanner;
+  private scoreText!: CachedText;
+  private livesText!: CachedText;
+  private roomText!: CachedText;
+  private centerText!: CachedText;
+  private centerSub!: CachedText;
+  private board: CachedText[] = [];
+  private feedTexts: CachedText[] = [];
+  private tags = new Map<number, Phaser.GameObjects.Text>();
+  private feed: FeedLine[] = [];
+  private lastFrameTime: number | null = null;
+  private lastFrame: OnlineFrame | null = null;
+
+  private name = '';
+  private error = '';
+  private status = '';
+  private connecting = false;
+  private menuOpen = false;
+  private wantRoom: string | null = null;
+  private leaving = false;
+  private stopNativeBack: (() => void) | null = null;
+
+  constructor() {
+    super(SCENE_ONLINE);
+  }
+
+  init(): void {
+    this.online = null;
+    this.conn = null;
+    this.feed = [];
+    this.tags = new Map();
+    this.board = [];
+    this.feedTexts = [];
+    this.lastFrameTime = null;
+    this.lastFrame = null;
+    this.error = '';
+    this.status = '';
+    this.connecting = false;
+    this.menuOpen = false;
+    this.leaving = false;
+    const params = new URLSearchParams(window.location.search);
+    this.wantRoom = normalizeRoomCode(params.get('room') ?? '');
+    const stored = lastNickname();
+    this.name = stored && stored !== 'Anonymous' ? stored : '';
+  }
+
+  create(): void {
+    this.starfield = new Starfield(defaultRng);
+    this.starGfx = this.add.graphics().setDepth(0);
+    this.worldGfx = this.add.graphics().setDepth(1);
+    this.held = getHeldKeys(this);
+    this.pads = getGamepadHub(this);
+    this.pads.disarmAll('online scene');
+    this.touch = getTouchControls(this);
+    this.touchUi = getInputMode(this).isTouch;
+    this.audio = getAudio(this);
+    this.haptics = getHaptics(this);
+    this.haptics.reset();
+    this.audio.music.beginRun();
+    this.audio.startMusicWhenUnlocked();
+
+    const scale = this.touchUi ? 1.3 : 1;
+    this.scoreText = new CachedText(addText(this, 10, 10, '', { size: Math.round(28 * scale), color: COLORS.white }).setDepth(10), COLORS.white, Math.round(28 * scale));
+    this.livesText = new CachedText(addText(this, 10, 46, '', { size: Math.round(20 * scale), color: COLORS.white }).setDepth(10), COLORS.white, Math.round(20 * scale));
+    this.abilityHud = new AbilityHud(this, 0, scale);
+    this.comboHud = new ComboHud(this, true);
+    this.streakBanner = new KillStreakBanner(this);
+    this.roomText = new CachedText(addText(this, SCREEN_WIDTH / 2, 12, '', { size: 18, color: COLORS.dim, originX: 0.5 }).setDepth(10), COLORS.dim, 18);
+    this.centerText = new CachedText(addText(this, SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2 - 20, '', { size: 72, originX: 0.5, originY: 0.5 }).setDepth(12), COLORS.white, 72);
+    this.centerSub = new CachedText(addText(this, SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2 + 40, '', { size: 24, color: COLORS.hint, originX: 0.5, originY: 0.5 }).setDepth(12), COLORS.hint, 24);
+    for (let i = 0; i < 8; i++) {
+      this.board.push(new CachedText(addText(this, SCREEN_WIDTH - 10, 10 + i * 24, '', { size: 18, originX: 1 }).setDepth(10), COLORS.white, 18));
+    }
+    for (let i = 0; i < FEED_LINES; i++) {
+      this.feedTexts.push(new CachedText(addText(this, 10, SCREEN_HEIGHT - 30 - i * 24, '', { size: 17 }).setDepth(10), COLORS.white, 17));
+    }
+
+    this.lobby = new OnlineLobby({
+      connect: (name) => this.connect(name),
+      create: (mode, isPublic) => this.online?.create(mode, isPublic),
+      join: (code) => {
+        this.error = '';
+        this.online?.join(code);
+      },
+      refresh: () => this.online?.listRooms(),
+      leave: () => {
+        this.menuOpen = false;
+        this.online?.leave();
+      },
+      start: () => this.online?.start(),
+      setMode: (mode) => this.online?.setMode(mode),
+      resume: () => (this.menuOpen = false),
+      toTitle: () => this.toTitle(),
+      changeName: () => this.disconnect(),
+    });
+
+    const keyboard = this.input.keyboard;
+    keyboard?.on(Phaser.Input.Keyboard.Events.ANY_KEY_DOWN, createKeyPressRouter((code) => this.onKey(code)));
+    const stopPause = this.touch.onPauseTap(() => this.toggleMenu());
+    this.stopNativeBack = nativeBack.setHandler(() => {
+      this.back();
+      return true;
+    });
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      stopPause();
+      this.stopNativeBack?.();
+      this.touch.setLayer('off');
+      this.lobby.destroy();
+      this.online?.dispose();
+      this.conn?.close();
+      this.audio.sfx.stopAll();
+      this.audio.music.setMegaPowerActive(false);
+      this.haptics.reset();
+      for (const tag of this.tags.values()) tag.destroy();
+      if (new URLSearchParams(window.location.search).has('debug')) delete (window as unknown as { __ONLINE__?: unknown }).__ONLINE__;
+    });
+
+    // Back in this tab after a reload: take the seat back at once. Arriving with an invite and a known name: straight in.
+    const seat = seatStorage()?.getItem(TOKEN_KEY);
+    if (seat || (this.wantRoom && this.name)) this.connect(this.name || 'Anonymous', seat ?? undefined);
+  }
+
+  // --- connection ---------------------------------------------------------------------------------------------------------------
+
+  private connect(rawName: string, token?: string): void {
+    if (this.connecting) return;
+    const checked = sanitizeNickname(rawName);
+    if (!checked.ok) {
+      this.error = checked.message;
+      return;
+    }
+    this.name = checked.value;
+    rememberNickname(checked.value);
+    this.error = '';
+    this.status = '';
+    this.connecting = true;
+    this.disposeConnection();
+    const conn = new NetConnection({ url: multiplayerUrl(window.location), name: this.name, ...(token ? { token } : {}) });
+    const online = new OnlineGame(conn);
+    this.conn = conn;
+    this.online = online;
+    if (new URLSearchParams(window.location.search).has('debug')) {
+      (window as unknown as { __ONLINE__?: unknown }).__ONLINE__ = { game: online, conn, scene: this };
+    }
+    online.on((m) => this.onMessage(m));
+    conn.onState((state) => {
+      if (state === 'closed' && this.conn === conn && !this.leaving) {
+        this.error = conn.closeReason || 'Disconnected from the server.';
+        this.disposeConnection();
+      }
+    });
+    conn.connect().then(
+      () => {
+        if (this.conn !== conn) return;
+        this.connecting = false;
+        seatStorage()?.setItem(TOKEN_KEY, conn.token);
+        // A resumed seat is already in its room (the server re-sends it); only a fresh connection follows the invite.
+        if (!online.room && !conn.resumed) {
+          if (this.wantRoom) online.join(this.wantRoom);
+          else online.listRooms();
+        }
+        this.wantRoom = null;
+      },
+      (e: unknown) => {
+        if (this.conn !== conn) return;
+        this.connecting = false;
+        this.error = e instanceof ConnectionError ? e.message : 'Could not reach the multiplayer server.';
+        this.status = `Server: ${multiplayerUrl(window.location)}`;
+        this.disposeConnection();
+      },
+    );
+  }
+
+  private disposeConnection(): void {
+    this.online?.dispose();
+    this.conn?.close();
+    this.online = null;
+    this.conn = null;
+    this.connecting = false;
+    this.menuOpen = false;
+  }
+
+  /** CHANGE (name): back to the name panel, giving up the seat. */
+  private disconnect(): void {
+    seatStorage()?.removeItem(TOKEN_KEY);
+    this.leaving = true;
+    this.disposeConnection();
+    this.leaving = false;
+  }
+
+  private onMessage(m: ServerMessage): void {
+    switch (m.t) {
+      case 'error':
+        this.error = m.msg;
+        if (m.code === 'resume_failed') {
+          this.error = '';
+          this.online?.listRooms();
+        }
+        break;
+      case 'room':
+        this.error = '';
+        break;
+      case 'left':
+        this.feed = [];
+        this.menuOpen = false;
+        this.online?.listRooms();
+        if (m.reason === 'removed') this.error = 'You were away too long and lost your seat.';
+        break;
+      default:
+        break;
+    }
+  }
+
+  private toTitle(): void {
+    seatStorage()?.removeItem(TOKEN_KEY);
+    this.leaving = true;
+    if (this.online?.room) this.online.leave();
+    this.scene.start(SCENE_START);
+  }
+
+  // --- input ------------------------------------------------------------------------------------------------------------------
+
+  private onKey(code: string): void {
+    if (code === 'KeyM') return void this.audio.music.toggleMuted();
+    if (code === 'Escape') return this.back();
+  }
+
+  private back(): void {
+    if (this.lobby.open) this.lobby.escape();
+    else this.toggleMenu();
+  }
+
+  private toggleMenu(): void {
+    if (!this.online?.room) return;
+    this.menuOpen = !this.menuOpen;
+    if (this.menuOpen) this.touch.releaseAll();
+  }
+
+  private readInput(): PlayerInput {
+    if (this.lobby.open) return NO_INPUT;
+    return readPlayerInputs(this.held, this.pads, keySchemesFor(1), this.touchUi ? this.touch : undefined)[0] ?? NO_INPUT;
+  }
+
+  private handlePads(): void {
+    for (const press of this.pads.drainPresses()) {
+      if (press.button === 'start') this.toggleMenu();
+      else if (press.button === 'back' || (press.button === 'b' && this.lobby.open)) this.back();
+    }
+  }
+
+  // --- frame ------------------------------------------------------------------------------------------------------------------
+
+  override update(time: number): void {
+    const dt = this.lastFrameTime === null ? 0 : Math.max(0, (time - this.lastFrameTime) / 1000);
+    this.lastFrameTime = time;
+    this.handlePads();
+    const online = this.online;
+    const events = online ? online.update(dt, () => this.readInput()) : [];
+    const frame = online?.room && (online.room.phase === 'playing' || online.room.phase === 'results') ? online.frame() : null;
+    if (frame) this.lastFrame = frame;
+
+    this.starfield.scroll({ x: 6 * dt, y: 3 * dt });
+    drawStarfield(this.starGfx, this.starfield);
+    this.handleEvents(events, time, frame);
+    this.drawFrame(frame, time);
+    this.updateHud(frame, time);
+    this.lobby.update(this.lobbyModel());
+
+    const driving = !!online?.driving && !this.lobby.open;
+    if (this.touchUi) {
+      this.touch.setLayer(driving ? 'play' : 'off');
+      if (driving && frame?.me) this.touch.setAbilities(abilityLabels(frame.me));
+    }
+    this.audio.music.setMegaPowerActive(!!frame?.me?.megaPower.active);
+  }
+
+  private colorOf(playerNumber: number): number {
+    const ship = this.lastFrame?.ships.find((s) => s.playerNumber === playerNumber);
+    return ONLINE_PALETTE[ship?.color ?? 0] ?? 0xffffff;
+  }
+
+  private nameOf(playerNumber: number | undefined): string {
+    if (playerNumber === undefined) return '?';
+    return this.online?.room?.members.find((m) => m.ship === playerNumber)?.name ?? `Ship ${playerNumber}`;
+  }
+
+  private drawFrame(frame: OnlineFrame | null, time: number): void {
+    if (!frame) {
+      this.worldGfx.clear();
+      for (const tag of this.tags.values()) tag.setVisible(false);
+      return;
+    }
+    drawWorld(this.worldGfx, frame.world, time, { colorOf: (n) => this.colorOf(n) });
+    const s = frame.over ? 0 : frame.shake;
+    if (s > 0) this.worldGfx.setPosition(Phaser.Math.FloatBetween(-s, s), Phaser.Math.FloatBetween(-s, s));
+    else this.worldGfx.setPosition(0, 0);
+
+    // Name tags above every ship still flying.
+    const seen = new Set<number>();
+    for (const ship of frame.ships) {
+      if (ship.lives <= 0) continue;
+      seen.add(ship.playerNumber);
+      let tag = this.tags.get(ship.playerNumber);
+      if (!tag) {
+        tag = addText(this, 0, 0, '', { size: 14, originX: 0.5, originY: 1 }).setDepth(9);
+        this.tags.set(ship.playerNumber, tag);
+      }
+      const mine = ship.playerNumber === frame.myShip;
+      const label = mine ? 'YOU' : this.nameOf(ship.playerNumber);
+      if (tag.text !== label) tag.setText(label);
+      const color = toCss(ONLINE_PALETTE[ship.color] ?? 0xffffff);
+      if (tag.style.color !== color) tag.setColor(color);
+      tag.setPosition(ship.drawX, ship.drawY - 28).setVisible(true).setAlpha(mine ? 0.7 : 1);
+    }
+    for (const [n, tag] of this.tags) if (!seen.has(n)) tag.setVisible(false);
+  }
+
+  private handleEvents(events: readonly SimEvent[], time: number, frame: OnlineFrame | null): void {
+    if (events.length === 0) return;
+    this.audio.sfx.handle(events);
+    const mine = frame?.myShip ?? null;
+    if (this.touchUi) this.haptics.handle(events.filter((e) => !('player' in e) || e.player === undefined || e.player === mine));
+    for (const e of events) {
+      if (e.type === 'player_hit' && e.player !== undefined) {
+        const victim = this.nameOf(e.player);
+        const text =
+          e.by !== undefined
+            ? `${this.nameOf(e.by)} shot down ${victim}`
+            : e.source === 'ufo' || e.source === 'ufo_shot'
+              ? `A UFO got ${victim}`
+              : `${victim} hit an asteroid`;
+        this.pushFeed(text, toCss(this.colorOf(e.by ?? e.player)), time);
+      } else if (e.type === 'player_eliminated') {
+        this.pushFeed(`${this.nameOf(e.player)} is OUT`, '#ff6464', time);
+      } else if (e.type === 'player_revived') {
+        this.pushFeed(`${this.nameOf(e.by)} revived ${this.nameOf(e.player)}`, '#00ff64', time);
+      } else if (e.type === 'ufo_destroyed' && e.player !== undefined) {
+        this.pushFeed(`${this.nameOf(e.player)} downed a UFO (+${e.points})`, toCss(this.colorOf(e.player)), time);
+      } else if (e.type === 'kill_streak') {
+        this.pushFeed(`TEAM STREAK: ${e.name}`, toCss(e.color), time);
+      }
+    }
+  }
+
+  private pushFeed(text: string, color: string, at: number): void {
+    this.feed.unshift({ text, color, at });
+    this.feed.length = Math.min(this.feed.length, FEED_LINES);
+  }
+
+  private updateHud(frame: OnlineFrame | null, time: number): void {
+    const online = this.online;
+    const room = online?.room ?? null;
+    const me = frame?.me ?? null;
+    const inRound = !!frame && room !== null;
+
+    this.scoreText.setVisible(inRound);
+    this.livesText.setVisible(inRound);
+    if (inRound && frame) {
+      const myShip = frame.ships.find((s) => s.playerNumber === frame.myShip);
+      this.scoreText.set(`Score: ${myShip?.score ?? 0}`, toCss(ONLINE_PALETTE[myShip?.color ?? 0] ?? 0xffffff));
+      this.livesText.set(myShip ? `Lives: ${Math.max(0, myShip.lives)}` : 'SPECTATING', myShip ? COLORS.white : COLORS.dim);
+    }
+    const abilityView = {
+      players: me ? [me] : [],
+      isGameOver: !frame || frame.over,
+      reviveOnField: !!frame?.world.powerups.some((p) => p.type === 'revive'),
+      slowMotion: { active: (frame?.slowMotion ?? 0) > 0, timer: frame?.slowMotion ?? 0 },
+      config: { livesMode: 'independent' as const },
+    };
+    this.abilityHud.update(abilityView, time);
+    this.comboHud.update({ combo: { count: frame?.comboCount ?? 0 }, isGameOver: !frame || frame.over });
+    this.streakBanner.update({ streakBanner: frame?.banner ?? null, isGameOver: !frame || frame.over });
+
+    // Top centre: where you are and how the link is.
+    const rtt = this.conn?.rttMs;
+    const link = this.conn?.state === 'reconnecting' ? 'RECONNECTING...' : rtt != null ? `${Math.round(rtt)} ms` : '';
+    this.roomText.set(room ? `ROOM ${room.code} · ${room.mode === 'coop' ? 'CO-OP' : 'VERSUS'} · ROUND ${Math.max(1, room.round)} · ${link}` : '');
+    this.roomText.setVisible(!!room && room.phase !== 'lobby');
+
+    // Scoreboard (top right): everyone in the round, best first.
+    const ships = [...(frame?.ships ?? [])].sort((a, b) => b.score - a.score);
+    this.board.forEach((line, i) => {
+      const ship = ships[i];
+      line.setVisible(!!ship && inRound);
+      if (!ship) return;
+      const out = ship.lives <= 0;
+      line.set(`${this.nameOf(ship.playerNumber).slice(0, 12).padEnd(12)} ${String(ship.score).padStart(6)}  ${out ? 'OUT' : `x${ship.lives}`}`, out ? COLORS.dead : toCss(ONLINE_PALETTE[ship.color] ?? 0xffffff));
+    });
+
+    // Kill feed (bottom left), newest at the bottom.
+    this.feed = this.feed.filter((f) => time - f.at < FEED_MS);
+    this.feedTexts.forEach((line, i) => {
+      const entry = this.feed[i];
+      line.setVisible(!!entry && inRound);
+      if (entry) {
+        line.set(entry.text, entry.color);
+        line.text.setAlpha(Math.min(1, (FEED_MS - (time - entry.at)) / 1000));
+      }
+    });
+
+    // Centre: countdown, spectating, out, reconnecting.
+    let big = '';
+    let sub = '';
+    if (room?.phase === 'countdown') {
+      big = String(Math.max(1, Math.ceil(this.phaseSecondsLeft(room.phaseTicks))));
+      sub = `ROUND ${room.round + 1} · ${room.mode === 'coop' ? 'CO-OP' : 'VERSUS'}`;
+    } else if (this.conn?.state === 'reconnecting') {
+      big = '';
+      sub = 'CONNECTION LOST · RECONNECTING...';
+    } else if (room?.phase === 'playing' && frame && !frame.over && !this.lobby.open) {
+      const myShip = frame.ships.find((s) => s.playerNumber === frame.myShip);
+      if (!myShip) sub = 'SPECTATING · YOU JOIN THE NEXT ROUND';
+      else if (myShip.lives <= 0) sub = room.mode === 'coop' ? 'YOU ARE OUT · A TEAMMATE CAN REVIVE YOU' : 'YOU ARE OUT · WATCH THEM FIGHT IT OUT';
+    }
+    this.centerText.set(big);
+    this.centerSub.set(sub);
+    this.centerText.setVisible(big !== '');
+    this.centerSub.setVisible(sub !== '');
+  }
+
+  /** The countdown / results timer, counted down locally from the last room update. */
+  private phaseAnchor: { round: number; phase: string; ticks: number; at: number } | null = null;
+
+  private phaseSecondsLeft(ticks: number): number {
+    const room = this.online?.room;
+    if (!room) return 0;
+    const now = this.time.now;
+    const a = this.phaseAnchor;
+    if (!a || a.round !== room.round || a.phase !== room.phase || a.ticks !== ticks) this.phaseAnchor = { round: room.round, phase: room.phase, ticks, at: now };
+    const anchor = this.phaseAnchor as NonNullable<OnlineScene['phaseAnchor']>;
+    return Math.max(0, anchor.ticks / SERVER_TICK_RATE - (now - anchor.at) / 1000);
+  }
+
+  private lobbyModel(): LobbyModel {
+    const online = this.online;
+    const room = online?.room ?? null;
+    let screen: LobbyScreen;
+    if (!online || !this.conn) screen = this.connecting ? 'connecting' : 'name';
+    else if (this.connecting || this.conn.state === 'connecting') screen = 'connecting';
+    else if (!room) screen = 'home';
+    else if (room.phase === 'lobby') screen = 'room';
+    else if (room.phase === 'results') screen = 'results';
+    else screen = this.menuOpen ? 'menu' : 'none';
+    if (screen !== 'menu' && screen !== 'none') this.menuOpen = false;
+    return {
+      screen,
+      name: this.name,
+      error: this.error,
+      status: this.status,
+      rooms: online?.rooms ?? [],
+      room,
+      you: online?.you ?? '',
+      isHost: online?.isHost ?? false,
+      nextRoundIn: room?.phase === 'results' ? Math.max(1, Math.ceil(this.phaseSecondsLeft(room.phaseTicks))) : null,
+      inviteLink: room ? inviteLink(window.location.href, room.code) : '',
+    };
+  }
+}

@@ -34,6 +34,8 @@ export interface MenuContext {
     toMenu(): void;
     /** Title: flips between touch and keyboard / controller controls (the page is rebuilt for the new mode). */
     switchInputMode(): void;
+    /** Title: opens online play. Absent when this build has no multiplayer server to talk to (the button is not shown). */
+    online?(): void;
   };
 }
 

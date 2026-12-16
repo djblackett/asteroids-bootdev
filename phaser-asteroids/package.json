@@ -12,7 +12,11 @@
     "test:android-build": "node --test scripts/build-android.test.mjs",
     "preview": "vite preview",
     "preview:lan": "vite preview --host",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p multiplayer/tsconfig.json",
+    "mp:build": "vite build --ssr multiplayer/server.ts --outDir dist-mp --emptyOutDir",
+    "mp:server": "npm run mp:build && node dist-mp/server.js",
+    "test:multiplayer": "vitest run multiplayer/tests",
+    "test:online": "npm run build && npm run mp:build && node scripts/online.mjs",
     "test": "vitest run",
     "test:feature": "node scripts/test-feature.mjs",
     "test:replay:browser": "npm run build && node scripts/replay-browser.mjs",
@@ -46,9 +50,12 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^8.6.0",
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
     "playwright-core": "1.64.1",
     "typescript": "7.0.2",
     "vite": "8.3.4",
-    "vitest": "5.0.5"
+    "vitest": "5.0.5",
+    "ws": "^8.23.2"
   }
 }

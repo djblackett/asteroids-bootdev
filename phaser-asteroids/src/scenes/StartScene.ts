@@ -34,7 +34,11 @@ import { buildRankedPage, type RankedMenuContext, type RankedRequestStatus } fro
 import { buildScoresPage, type ScoresContext } from '../ui/menu/pages/scores';
 import { buildTitlePage, usesMobilePlayEntry } from '../ui/menu/pages/title';
 import { formatClock } from '../ui/text';
-import { SCENE_GAME, SCENE_START } from './keys';
+import { onlineAvailable } from '../net/client/serverUrl';
+import { SCENE_GAME, SCENE_ONLINE, SCENE_START } from './keys';
+
+/** `?room=` / `?online` is followed once per page load. */
+let onlineLinkFollowed = false;
 
 /** A second mode switch inside this window is the same touch landing twice (two fingers, a bouncing thumb), not a decision. */
 const MODE_SWITCH_LOCK_MS = 700;
@@ -145,6 +149,12 @@ export class StartScene extends Phaser.Scene {
     this.pads.discardPresses();
     this.menu.show(this.inputMode.isTouch ? 'touch' : 'keys');
     this.refreshBest();
+    // An invite link (`?room=CODE`) or `?online` opens online play directly, once per page load (BACK TO TITLE stays on the title).
+    const params = new URLSearchParams(window.location.search);
+    if (!onlineLinkFollowed && (params.has('room') || params.has('online'))) {
+      onlineLinkFollowed = true;
+      this.time.delayedCall(0, () => this.startOnline());
+    }
     // PLAY AGAIN after a ranked run: straight to the ranked page, which asks the server for the next challenge.
     if (this.autoStartRanked) {
       this.autoStartRanked = false;
@@ -203,6 +213,7 @@ export class StartScene extends Phaser.Scene {
         resume: () => undefined,
         toMenu: () => undefined,
         switchInputMode: () => this.switchInputMode(),
+        ...(onlineAvailable(window.location.search) ? { online: () => this.startOnline() } : {}),
       },
     };
   }
@@ -295,6 +306,13 @@ export class StartScene extends Phaser.Scene {
     }
     this.starting = true;
     this.scene.start(SCENE_GAME);
+  }
+
+  /** ONLINE: the multiplayer lobby (OnlineScene). */
+  private startOnline(): void {
+    if (this.starting) return;
+    this.starting = true;
+    this.scene.start(SCENE_ONLINE);
   }
 
   private startPractice(): void {

@@ -119,7 +119,7 @@ export class ComboHud {
     this.multiplier = make(y + 46, 20);
   }
 
-  update(sim: GameSim): void {
+  update(sim: { combo: { count: number }; isGameOver: boolean }): void {
     const kills = sim.combo.count;
     const show = kills > 1 && !sim.isGameOver;
     this.count.setVisible(show);
@@ -150,7 +150,7 @@ export class KillStreakBanner {
     this.name = addText(scene, BANNER_X, BANNER_Y, '', { size: 46, originX: 0.5, originY: 0.5 }).setDepth(11).setVisible(false);
   }
 
-  update(sim: GameSim): void {
+  update(sim: { streakBanner: StreakBanner | null; isGameOver: boolean }): void {
     const banner = sim.streakBanner;
     if (!banner || sim.isGameOver) {
       if (this.shown !== null || this.count.visible) {
@@ -217,7 +217,10 @@ export class AbilityHud {
     });
   }
 
-  update(sim: GameSim, timeMs: number): void {
+  update(
+    sim: Pick<GameSim, 'players' | 'isGameOver' | 'reviveOnField' | 'slowMotion'> & { config: Pick<GameSim['config'], 'livesMode'> },
+    timeMs: number,
+  ): void {
     const p = sim.players[this.index];
     const rows: Line[] = [];
     const row = (text: string, color: string, size = 20, gap = 30): number => rows.push({ text, color, size, gap });
