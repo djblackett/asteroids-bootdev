@@ -88,16 +88,35 @@ browser (OnlineScene)                                server (multiplayer/server.
 ### Netcode
 
 - **Inputs**: the client sends a command for every 60 Hz tick in batches of 2, numbered. The server applies one per tick per player.
-  If a player falls behind it trims the queue; if their inputs stop (hidden tab, stall) it stops repeating the last one after
-  15 ticks.
+  If a player falls behind it trims the queue to the newest commands; if their inputs stop (hidden tab, stall) it stops repeating
+  the last one after 15 ticks. A press (fire, laser, boost) among the trimmed commands is still played once if the server had not
+  yet let go of the controls and the press is at most 15 ticks behind the newest command: that is a late packet. Anything older is
+  dropped, so a stall's backlog is never acted out.
 - **Snapshots**: 30 per second, with the last input seq the server applied (`ack`) and that player's ship id.
 - **Prediction**: your own ship runs locally through the same `updatePlayer` the server uses. On each snapshot the client starts
   from the server's ship, replays the unacknowledged inputs and smooths away any small error (over 60 px snaps instead). Your own
   new shots are drawn ahead by the number of unacknowledged ticks.
 - **Interpolation**: everything else is drawn 6 ticks (100 ms) behind the estimated server time, between the two snapshots around
   it. Sounds, haptics and kill-feed lines from server events are released at that same delayed time, so they match what you see.
+- **Stalls**: a link that goes silent without closing delivers everything it held when it returns. See the rate limit under
+  [Security](#security).
 - **Drops**: a dropped player's seat and ship stay for the grace period (shown as AWAY). The client reconnects by itself with its
   resume token and keeps the same ship. Reloading the tab resumes the same way (the token is in `sessionStorage`).
+
+### Recovery
+
+| What the client sees | What it does |
+| --- | --- |
+| nothing at all for 8 s on an open connection (snapshots or pongs should never stop) | gives the socket up and resumes on a new one |
+| an attempt to resume not welcomed within 6 s (10 s for the first connection) | abandons it and tries again |
+| a close it did not ask for (network, idle 4001, shutdown 1001) | retries after 0.25, 0.5, 1, then every 2 s, for 30 s |
+| rate limited (4003) | the same, but gives up at the fourth such close within a minute |
+| closed by policy (1008, 1009) or replaced by another connection (4002) | gives up |
+| welcomed, but not resumed (the seat expired, or the server restarted) | leaves the room, says the seat was lost, lists rooms |
+
+Silence is only counted while the page is running: after a frozen or throttled tab the 8 s start again. Every hello carries a
+client instance id and an attempt number, so a late attempt cannot take the seat back from a newer one. Connecting again by hand
+after giving up offers the stored token, so it cannot make a second player while the first seat is still held.
 
 ## Protocol (version 1)
 
@@ -105,7 +124,7 @@ JSON over WebSocket, one message per frame, at most 4096 bytes. Client → serve
 
 | `t` | Fields | Notes |
 | --- | --- | --- |
-| `hello` | `v`, `name`, `token?` | must be first, within 5 s; `token` resumes a seat |
+| `hello` | `v`, `name`, `token?`, `k?`, `n?` | must be first, within 5 s; `token` resumes a seat; `k` (16 hex) and `n` order one client's attempts |
 | `list` | | public rooms |
 | `create` | `mode` (`coop` / `versus`), `public` | |
 | `join` | `code` | 4 letters, no I or O |
@@ -122,8 +141,14 @@ The client can only say what its player is pressing; it cannot set positions, sc
 
 - Every message goes through `parseClientMessage`: unknown types, extra-large or malformed messages, non-finite numbers, unknown
   button bits and out-of-range values are rejected or clamped. Input seqs may only move forward, by at most 600.
-- Per-session token-bucket rate limit (burst 90, 60/s). Each bad or over-limit message is a strike; 30 strikes closes the socket
-  (1008). Too-large frames close with 1009.
+- Per-session token-bucket rate limit (burst 90, 60/s). Each bad or over-limit message is a strike; 30 strikes closes the socket:
+  4003 when the last one was the rate limit, 1008 otherwise. Too-large frames close with 1009.
+- **Backlog allowance.** A connection that was silent for T seconds may deliver at once what the limit would have let through
+  over T (at most 720 messages beyond the burst), for up to 5 s. It covers only `in` and `ping` frames of at most 512 bytes. A
+  client that goes quiet on purpose to use it gets a bigger burst but no higher long-run rate than one that never pauses. The
+  silence is measured on a real clock, so a server that froze does not punish its players for it.
+- The allowance covers total silence, which is what a TCP stall looks like. A link that trickles for seconds and then floods
+  earns none; that client is rate limited and resumes.
 - Handshake timeout 5 s, idle timeout 20 s; caps on sessions (1000), rooms (200), players per room (8), connections per IP (16).
 - Origin allowlist (`MP_ALLOWED_ORIGINS`), `maxPayload` 4096, no compression.
 - Names go through the leaderboard's `sanitizeNickname`; the lobby writes all text with `textContent`.
@@ -142,6 +167,8 @@ npm run test:online        # build + 4 real browsers (Playwright) against a real
 - `combat`: shots destroy asteroids and pay the shooter; versus kills and the last-standing bonus; no friendly fire in co-op.
 - `lifecycle`: join, leave and rejoin; countdown, rounds, results, next round; respawns; mid-round joiners.
 - `disconnect`: grace period, resume, expiry, host migration, room close.
+- `stall`: backlogs after 2 to 19 s of silence, the abuse limits around them, obsolete inputs, late attempts.
+- `recovery`: the client against a hand-driven socket and clock: silence, timeouts, giving up, a lost seat.
 - `validation`: malformed and hostile messages, rate limits, caps.
 - `roster`: the core's dynamic roster, the codec and the timeline.
 - `e2e`: four `NetConnection` + `OnlineGame` clients against the real Node host, including drop and resume.

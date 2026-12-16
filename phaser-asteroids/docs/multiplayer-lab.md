@@ -173,7 +173,8 @@ small difference.
 A step's event list also follows each player's seat: `connection lost` and `resumed its seat` with the ship, score and lives it
 had then, `rejoined in a new seat`, `server removed the seat`, and `DUPLICATE` when one name holds two seats.
 
-The current netcode's figures are recorded in [multiplayer-lab-baseline.md](multiplayer-lab-baseline.md) and `lab/baseline/`.
+The first figures are recorded in [multiplayer-lab-baseline.md](multiplayer-lab-baseline.md) and `lab/baseline/`. What changed
+when stall handling was fixed is in [multiplayer-recovery.md](multiplayer-recovery.md).
 
 ### Trusting the numbers
 

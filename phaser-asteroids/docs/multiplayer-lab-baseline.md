@@ -1,7 +1,8 @@
 # Multiplayer baseline, 2026-12-16
 
 What the netcode at commit `d5c79bd` does under each tour, before any change to its synchronization. The full figures are in
-[`lab/baseline/`](../lab/baseline/), one file per tour. For what the columns mean, see
+[`lab/baseline/`](../lab/baseline/), one file per tour. The stall disconnect described below has since been fixed: see
+[multiplayer-recovery.md](multiplayer-recovery.md). For what the columns mean, see
 [multiplayer-lab.md](multiplayer-lab.md#reports-and-what-the-figures-mean).
 
 To compare a later run against it:
