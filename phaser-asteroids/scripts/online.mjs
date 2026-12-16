@@ -311,6 +311,21 @@ try {
   check('single-player still starts from the title and flies', solo.players === 1 && !solo.over, JSON.stringify(solo));
   await sleep(300);
   check('the remaining players carry on without the host (host role passed on)', (await probe(guests[0])).room.members.length === 2);
+
+  // 8. Bix's link drops and the seat cannot be resumed (as after an expired grace period or a server restart).
+  await guests[0].evaluate(() => {
+    const conn = window.__ONLINE__.conn;
+    conn.token = '0'.repeat(32);
+    conn.socket.close();
+  });
+  await guests[0].waitForSelector('[data-screen="home"]', { timeout: 10000 });
+  await sleep(300);
+  const lost = await guests[0].evaluate(() => ({
+    room: window.__ONLINE__.game.room,
+    told: /lost your seat/.test(document.querySelector('[data-online-lobby]').textContent),
+    tokenStored: sessionStorage.getItem('asteroids.onlineSeat') === window.__ONLINE__.conn.token,
+  }));
+  check('a seat that cannot be resumed returns to the online menu, says so and keeps the new token', lost.room === null && lost.told && lost.tokenStored, JSON.stringify(lost));
 } catch (e) {
   failures++;
   console.log(`FAIL  ${e instanceof Error ? e.stack : e}`);

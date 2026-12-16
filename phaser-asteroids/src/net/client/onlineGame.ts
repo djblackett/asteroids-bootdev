@@ -32,6 +32,8 @@ import { INTERPOLATION_DELAY_TICKS, ServerClock, SnapshotBuffer, lerp, lerpAngle
 
 /** A ship (or anything) that moved further than this between two snapshots jumped (respawn): it is not slid across the screen. */
 const TELEPORT_DISTANCE = 150;
+/** Events this far behind what is being drawn (0.5 s) arrived in the backlog of a stall: playing them all at once is noise. */
+const STALE_EVENT_TICKS = SERVER_TICK_RATE / 2;
 
 /** Everything a renderer needs for one frame. */
 export interface OnlineFrame {
@@ -146,7 +148,17 @@ export class OnlineGame {
   // --- network in --------------------------------------------------------------------------------------------------------------
 
   private handle(m: ServerMessage): void {
+    let seatLost = false;
     switch (m.t) {
+      case 'welcome':
+        // Welcomed afresh while still showing a room: the seat this client was resuming is gone.
+        if (!m.resumed && this.room) {
+          seatLost = true;
+          this.room = null;
+          this.resetRound();
+          this.clock.reset();
+        }
+        break;
       case 'room': {
         const previous = this.room;
         this.room = m.room;
@@ -178,6 +190,8 @@ export class OnlineGame {
         break;
     }
     for (const fn of [...this.listeners]) fn(m);
+    // The server has nobody left to tell, so the client says it itself, in the server's words.
+    if (seatLost) for (const fn of [...this.listeners]) fn({ t: 'left', reason: 'removed' });
   }
 
   private resetRound(): void {
@@ -253,6 +267,7 @@ export class OnlineGame {
       if (!passed || snap.tick > render) continue;
       this.releasedTick = snap.tick;
       this.releasedRound = snap.round;
+      if (render - snap.tick > STALE_EVENT_TICKS) continue;
       for (const e of snap.events) {
         const own = (e.type === 'shot_fired' || e.type === 'laser_fired' || e.type === 'boost_started') && e.player === mine && mine !== null;
         if (!own) out.push(e);

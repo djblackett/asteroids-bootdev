@@ -21,14 +21,37 @@ export interface ConnectionOptions {
   token?: string;
   socket?: SocketFactory;
   now?: () => number;
-  /** How long to keep trying to resume after the connection drops (the server keeps a seat for 15 s). */
+  /**
+   * How long to keep trying to resume after the connection drops. The server may take 20 s to notice a dead link and then keeps
+   * the seat for 15 s more, so this covers both.
+   */
   resumeForMs?: number;
+  /** Hearing nothing for this long on an open connection means the link is dead: the socket is given up and resumed on a new one. */
+  silenceMs?: number;
+  /** How long one attempt to resume may take to be welcomed. */
+  attemptTimeoutMs?: number;
 }
 
 const OPEN = 1;
 const PING_EVERY_MS = 2000;
-/** Closes after which retrying is pointless: replaced by another tab, refused by policy (version, flooding), shut down. */
+/** Closes after which retrying is pointless: replaced by another tab, refused by policy (version, protocol abuse), shut down. */
 const FINAL_CLOSE_CODES = new Set([1000, 1008, 1009, 4002]);
+/** The server's rate limit. Worth coming back from, but a client that keeps hitting it stops. */
+const RATE_LIMITED_CODE = 4003;
+const RATE_LIMIT_RETRIES = 3;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+/** What this client closes a socket with when it gives up on it. */
+const ABANDONED_CODE = 4004;
+const DEFAULT_RESUME_FOR_MS = 30_000;
+const DEFAULT_SILENCE_MS = 8000;
+const DEFAULT_ATTEMPT_TIMEOUT_MS = 6000;
+/** The first connection gets longer: there is no seat to lose yet, and a phone may be waking its radio. */
+const FIRST_ATTEMPT_TIMEOUT_MS = 10_000;
+const WATCH_EVERY_MS = 1000;
+/** A watch timer this late means the page was frozen or throttled, so the silence says nothing about the link. */
+const WATCH_LATE_MS = 3000;
+
+const instanceId = (): string => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 export class ConnectionError extends Error {
   constructor(
@@ -41,7 +64,8 @@ export class ConnectionError extends Error {
 
 /**
  * One client's link to the multiplayer server: says hello, keeps the connection alive with pings (which also measure the round
- * trip), and if the link drops unexpectedly, reconnects and resumes the same seat with its token for up to `resumeForMs`.
+ * trip), and if the link drops or falls silent unexpectedly, reconnects and resumes the same seat with its token for up to
+ * `resumeForMs`.
  */
 export class NetConnection {
   state: ConnectionState = 'connecting';
@@ -60,6 +84,13 @@ export class NetConnection {
   private readonly stateListeners = new Set<(s: ConnectionState) => void>();
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private attemptTimer: ReturnType<typeof setTimeout> | null = null;
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
+  private heardAt = 0;
+  private watchedAt = 0;
+  private readonly instance = instanceId();
+  private attempts = 0;
+  private rateLimitCloses: number[] = [];
   private droppedAt = 0;
   private attempt = 0;
   private wanted = true;
@@ -123,8 +154,9 @@ export class NetConnection {
   close(): void {
     this.wanted = false;
     this.stopTimers();
-    this.socket?.close(1000, 'bye');
+    const socket = this.socket;
     this.socket = null;
+    socket?.close(1000, 'bye');
     this.setState('closed');
   }
 
@@ -138,11 +170,24 @@ export class NetConnection {
       return;
     }
     this.socket = socket;
+    const timeout = this.state === 'connecting' ? FIRST_ATTEMPT_TIMEOUT_MS : (this.options.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS);
+    this.attemptTimer = setTimeout(() => this.abandon(), timeout);
     socket.onopen = () => {
-      socket.send(JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, name: this.name, ...(this.token ? { token: this.token } : {}) } satisfies ClientMessage));
+      if (this.socket !== socket) return;
+      socket.send(
+        JSON.stringify({
+          t: 'hello',
+          v: PROTOCOL_VERSION,
+          name: this.name,
+          ...(this.token ? { token: this.token } : {}),
+          k: this.instance,
+          n: ++this.attempts,
+        } satisfies ClientMessage),
+      );
     };
     socket.onmessage = (ev) => {
-      if (typeof ev.data !== 'string') return;
+      if (this.socket !== socket || typeof ev.data !== 'string') return;
+      this.heardAt = this.now();
       let message: ServerMessage;
       try {
         message = JSON.parse(ev.data) as ServerMessage;
@@ -153,24 +198,42 @@ export class NetConnection {
     };
     socket.onerror = () => undefined;
     socket.onclose = (ev) => {
-      if (this.socket !== socket) return;
-      this.socket = null;
-      this.stopTimers();
-      if (!this.wanted) return this.setState('closed');
-      const final = FINAL_CLOSE_CODES.has(ev.code);
-      const wasOpen = this.state === 'open';
-      if (!final && this.token && (wasOpen || this.state === 'reconnecting')) {
-        if (wasOpen) this.droppedAt = this.now();
-        this.scheduleRetry();
-        return;
-      }
-      this.closeReason = ev.reason || (final ? 'The server closed the connection.' : 'Could not reach the multiplayer server.');
-      this.setState('closed');
+      if (this.socket === socket) this.lost(ev.code, ev.reason);
     };
   }
 
+  /** Gives up on the current socket. A dead link may never report the close, so nothing waits for it. */
+  private abandon(): void {
+    const socket = this.socket;
+    if (!socket) return;
+    this.lost(1006, '');
+    socket.close(ABANDONED_CODE, 'link lost');
+  }
+
+  /** The current socket is finished, whoever decided it. */
+  private lost(code: number, reason: string): void {
+    this.socket = null;
+    this.stopTimers();
+    if (!this.wanted) return this.setState('closed');
+    const final = FINAL_CLOSE_CODES.has(code) || (code === RATE_LIMITED_CODE && this.rateLimitedTooOften());
+    const wasOpen = this.state === 'open';
+    if (!final && this.token && (wasOpen || this.state === 'reconnecting')) {
+      if (wasOpen) this.droppedAt = this.now();
+      this.scheduleRetry();
+      return;
+    }
+    this.closeReason = reason || (final ? 'The server closed the connection.' : 'Could not reach the multiplayer server.');
+    this.setState('closed');
+  }
+
+  private rateLimitedTooOften(): boolean {
+    const now = this.now();
+    this.rateLimitCloses = [...this.rateLimitCloses.filter((at) => now - at < RATE_LIMIT_WINDOW_MS), now];
+    return this.rateLimitCloses.length > RATE_LIMIT_RETRIES;
+  }
+
   private scheduleRetry(): void {
-    const resumeFor = this.options.resumeForMs ?? 14000;
+    const resumeFor = this.options.resumeForMs ?? DEFAULT_RESUME_FOR_MS;
     if (this.now() - this.droppedAt > resumeFor) {
       this.closeReason = 'Lost the connection to the server.';
       this.setState('closed');
@@ -191,8 +254,11 @@ export class NetConnection {
       this.name = message.name;
       this.resumed = message.resumed;
       this.attempt = 0;
+      if (this.attemptTimer) clearTimeout(this.attemptTimer);
+      this.attemptTimer = null;
       this.setState('open');
       this.startPing();
+      this.startWatch();
     } else if (message.t === 'pong') {
       const sample = this.now() - message.c;
       this.rttMs = this.rttMs === null ? sample : this.rttMs * 0.8 + sample * 0.2;
@@ -207,11 +273,28 @@ export class NetConnection {
     this.pingTimer = setInterval(ping, PING_EVERY_MS);
   }
 
+  /** Watches for a link that has stopped delivering without ever closing (snapshots or pongs should arrive all the time). */
+  private startWatch(): void {
+    if (this.watchTimer) clearInterval(this.watchTimer);
+    this.watchedAt = this.heardAt = this.now();
+    this.watchTimer = setInterval(() => {
+      const now = this.now();
+      const late = now - this.watchedAt > WATCH_LATE_MS;
+      this.watchedAt = now;
+      if (late) this.heardAt = now;
+      else if (now - this.heardAt >= (this.options.silenceMs ?? DEFAULT_SILENCE_MS)) this.abandon();
+    }, WATCH_EVERY_MS);
+  }
+
   private stopTimers(): void {
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.pingTimer = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
+    if (this.attemptTimer) clearTimeout(this.attemptTimer);
+    this.attemptTimer = null;
+    if (this.watchTimer) clearInterval(this.watchTimer);
+    this.watchTimer = null;
   }
 
   private setState(state: ConnectionState): void {

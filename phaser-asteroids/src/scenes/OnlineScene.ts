@@ -209,7 +209,9 @@ export class OnlineScene extends Phaser.Scene {
     this.status = '';
     this.connecting = true;
     this.disposeConnection();
-    const conn = new NetConnection({ url: multiplayerUrl(window.location), name: this.name, ...(token ? { token } : {}) });
+    // A seat this tab still holds is asked for again, so connecting after a lost connection cannot leave two of one player.
+    const seat = token ?? seatStorage()?.getItem(TOKEN_KEY) ?? undefined;
+    const conn = new NetConnection({ url: multiplayerUrl(window.location), name: this.name, ...(seat ? { token: seat } : {}) });
     const online = new OnlineGame(conn);
     this.conn = conn;
     this.online = online;
@@ -227,7 +229,6 @@ export class OnlineScene extends Phaser.Scene {
       () => {
         if (this.conn !== conn) return;
         this.connecting = false;
-        seatStorage()?.setItem(TOKEN_KEY, conn.token);
         // A resumed seat is already in its room (the server re-sends it); only a fresh connection follows the invite.
         if (!online.room && !conn.resumed) {
           if (this.wantRoom) online.join(this.wantRoom);
@@ -264,12 +265,14 @@ export class OnlineScene extends Phaser.Scene {
 
   private onMessage(m: ServerMessage): void {
     switch (m.t) {
+      case 'welcome':
+        // Every welcome, not only the first: a resume that failed comes with a new token.
+        if (this.conn) seatStorage()?.setItem(TOKEN_KEY, this.conn.token);
+        break;
       case 'error':
-        this.error = m.msg;
-        if (m.code === 'resume_failed') {
-          this.error = '';
-          this.online?.listRooms();
-        }
+        // A seat that is gone is not an error to show; if the player was in a room, 'left' has already said so.
+        if (m.code === 'resume_failed') this.online?.listRooms();
+        else this.error = m.msg;
         break;
       case 'room':
         this.error = '';
