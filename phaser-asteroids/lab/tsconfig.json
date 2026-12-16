@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["shared", "server", "web", "tests", "vite.config.ts", "vite.node.config.ts", "../src/css.d.ts"]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "normal",
+  "title": "Normal internet",
+  "description": "A clean loopback reference, then the connections most players have.",
+  "seed": 101,
+  "steps": [
+    { "title": "Reference: clean loopback", "seconds": 25 },
+    { "title": "Good broadband", "seconds": 25, "set": ["preset broadband all"] },
+    { "title": "Far server", "seconds": 25, "set": ["preset transatlantic all"] },
+    { "title": "Mixed room", "seconds": 30, "set": ["preset lan p1", "preset broadband p2", "preset wifi p3", "preset transatlantic p4"] }
+  ]
+}

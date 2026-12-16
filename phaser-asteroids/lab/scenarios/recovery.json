@@ -1,0 +1,15 @@
+{
+  "name": "recovery",
+  "title": "Disconnection and recovery",
+  "description": "Cuts shorter and longer than the server's 15 s grace period, and stalls long enough to back up a connection.",
+  "seed": 404,
+  "settleSeconds": 0,
+  "steps": [
+    { "title": "Baseline", "seconds": 15, "set": ["preset broadband all"] },
+    { "title": "P2 cut for 3 s", "seconds": 20, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "drop p2 3" }] },
+    { "title": "P3 cut for 10 s", "seconds": 25, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "drop p3 10" }] },
+    { "title": "P4 cut past the grace period", "seconds": 40, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "drop p4 20" }] },
+    { "title": "P1 stalled for 2 s", "seconds": 20, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p1 2" }] },
+    { "title": "P2 stalled for 5 s", "seconds": 30, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p2 5" }] }
+  ]
+}

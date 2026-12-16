@@ -150,6 +150,9 @@ npm run test:online        # build + 4 real browsers (Playwright) against a real
 that all four draw the same world. It also checks that prediction answers in under 3 frames, and covers reload-resume, tab close,
 the host leaving, and that single-player still starts. Screenshots go to `scripts/.smoke-output/online-*.png`.
 
+To watch four autonomous clients under bad network conditions, and measure them, use the
+[network laboratory](multiplayer-lab.md): `npm run lab`.
+
 The existing co-op suite's stress check ("stays smooth", average frame under 25 ms) is borderline on slow software-WebGL hosts
 with or without this work; the baseline comparison is in [test-performance.md](test-performance.md).
 

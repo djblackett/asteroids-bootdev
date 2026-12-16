@@ -1,0 +1,13 @@
+{
+  "name": "degraded",
+  "title": "Severe degradation",
+  "description": "Very high latency, tight bandwidth and one-sided trouble.",
+  "seed": 303,
+  "steps": [
+    { "title": "High latency", "seconds": 25, "set": ["net all latency=200 jitter=30"] },
+    { "title": "Downstream bandwidth 512 kbit/s", "seconds": 25, "set": ["net all down latency=30 bw=512"] },
+    { "title": "P3 bad upstream only", "seconds": 25, "set": ["net p3 up latency=250 jitter=120 loss=10"] },
+    { "title": "P4 bad downstream only", "seconds": 25, "set": ["net p4 down latency=250 jitter=120 loss=10"] },
+    { "title": "Everything at once on P2", "seconds": 30, "set": ["preset broadband all", "preset awful p2"] }
+  ]
+}

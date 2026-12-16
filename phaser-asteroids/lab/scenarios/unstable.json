@@ -1,0 +1,17 @@
+{
+  "name": "unstable",
+  "title": "Unstable connections",
+  "description": "Jitter, loss and short stalls, on everyone and on one player.",
+  "seed": 202,
+  "steps": [
+    { "title": "Jitter only", "seconds": 25, "set": ["net all latency=40 jitter=40"] },
+    { "title": "Snapshot and input loss", "seconds": 25, "set": ["net all latency=40 jitter=10 loss=5"] },
+    { "title": "Wi-Fi everywhere", "seconds": 25, "set": ["preset wifi all"] },
+    {
+      "title": "Short TCP stalls on P2",
+      "seconds": 30,
+      "set": ["preset broadband all"],
+      "events": [{ "at": 5, "do": "stall p2 0.3" }, { "at": 10, "do": "stall p2 0.8" }, { "at": 18, "do": "stall p2 1.5" }]
+    }
+  ]
+}

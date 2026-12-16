@@ -1,0 +1,10 @@
+{
+  "clean": { "note": "nothing added" },
+  "lan": { "note": "wired home network", "both": "latency=1 jitter=1" },
+  "broadband": { "note": "good home connection, ~40 ms round trip", "both": "latency=20 jitter=3" },
+  "transatlantic": { "note": "far server, ~140 ms round trip", "both": "latency=70 jitter=8" },
+  "wifi": { "note": "busy Wi-Fi: uneven delay", "both": "latency=25 jitter=25 loss=0.5" },
+  "mobile": { "note": "4G on the move", "up": "latency=60 jitter=30 loss=1 bw=2m", "down": "latency=50 jitter=30 loss=1 bw=8m" },
+  "congested": { "note": "shared link near its limit", "up": "latency=80 jitter=50 loss=3 bw=300", "down": "latency=80 jitter=50 loss=3 bw=900" },
+  "awful": { "note": "barely usable", "both": "latency=250 jitter=120 loss=10", "down": "bw=600", "up": "bw=128" }
+}

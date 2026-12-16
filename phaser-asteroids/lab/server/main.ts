@@ -1,0 +1,167 @@
+/**
+ * The multiplayer network laboratory. See docs/multiplayer-lab.md.
+ *
+ *   npm run lab                          interactive: opens the console page, takes commands here
+ *   npm run lab -- --tour normal         interactive, starting a tour once everyone is flying
+ *   npm run lab -- --no-browser          serve only: open the printed URL yourself
+ *   npm run lab:tour -- normal unstable  headless measurement runs, one fresh stack each, then exit
+ *   npm run lab:tour                     every tour
+ *   npm run lab -- --compare a.json b.json
+ */
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { release, type as osType } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { HELP } from '../shared/commands';
+import { VIEWPORT, openBrowser, type LabBrowser } from './browser';
+import { compareMarkdown, type Report } from './recorder';
+import { loadScenarios, startStack, type Stack } from './stack';
+
+// Built to dist-lab/node/main.js, two levels below the package.
+const root = resolve(fileURLToPath(import.meta.url), '..', '..', '..');
+
+const args = process.argv.slice(2);
+const flag = (name: string): boolean => args.includes(`--${name}`);
+const value = (name: string): string | undefined => {
+  const at = args.indexOf(`--${name}`);
+  return at >= 0 ? args[at + 1] : undefined;
+};
+
+function launch(stack: Stack, headless: boolean): LabBrowser {
+  return openBrowser(`${stack.hubUrl}viewer.html`, { headless, softwareGl: flag('software-gl') });
+}
+
+function describeEnvironment(stack: Stack, seed: number, mode: string): void {
+  const git = (...a: string[]): string => {
+    try {
+      return execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim();
+    } catch {
+      return '';
+    }
+  };
+  Object.assign(stack.environment, {
+    viewport: `${VIEWPORT.width}x${VIEWPORT.height} window, split view of 4 clients`,
+    commit: `${git('rev-parse', '--short', 'HEAD')}${git('status', '--porcelain', '--', 'src', 'multiplayer') ? ' + uncommitted game changes' : ''}`,
+    os: `${osType()} ${release()}`,
+    node: process.version,
+    seed: String(seed),
+    mode,
+    lives: flag('mortal') ? 'ordinary' : 'topped up so every ship keeps flying',
+  });
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+const WARMUP_MS = 12_000;
+
+/** Waits until all four clients are flying in one round and reporting measurements. */
+async function waitForFlight(stack: Stack, timeoutMs = 60_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    const flying = (['p1', 'p2', 'p3', 'p4'] as const).every((p) => {
+      const d = stack.lab.diagnostics(p);
+      return d.connected && d.fps > 0 && d.snapshotAgeMs > 0;
+    });
+    if (flying) return;
+    await sleep(250);
+  }
+  throw new Error(`the four clients did not all get flying within ${timeoutMs / 1000} s`);
+}
+
+async function runTours(names: string[]): Promise<void> {
+  const { tours } = loadScenarios(root);
+  const selected = names.length && !names.includes('all') ? names : [...tours.keys()];
+  for (const name of selected) if (!tours.has(name)) throw new Error(`no tour "${name}" (${[...tours.keys()].join(', ')})`);
+  for (const name of selected) {
+    const tour = tours.get(name)!;
+    // A fresh server, network and browser for each, so one tour cannot colour the next.
+    const stack = await startStack({ root, seed: tour.seed, mode: tour.mode, mortal: flag('mortal'), log: (line) => console.log(line) });
+    let browser: LabBrowser | null = null;
+    try {
+      describeEnvironment(stack, tour.seed, tour.mode);
+      browser = launch(stack, !flag('headed'));
+      await waitForFlight(stack);
+      // Let a new browser finish starting up (shaders, caches, its own housekeeping) before anything is measured.
+      await sleep(WARMUP_MS);
+      await stack.lab.startTour(tour);
+      console.log(`report: ${stack.writeReport(tour.name)}`);
+    } finally {
+      stack.lab.dispose();
+      await browser?.close();
+      await stack.close();
+    }
+  }
+}
+
+async function interactive(): Promise<void> {
+  const seed = Number(value('seed') ?? 1);
+  const mode = value('mode') === 'versus' ? 'versus' : 'coop';
+  const prompt = createInterface({ input: process.stdin, output: process.stdout, prompt: 'lab> ' });
+  // Run without a terminal (stdin closed), the lab still logs and is driven through the console page or POST /cmd.
+  let typing = !!process.stdin.isTTY;
+  prompt.on('close', () => (typing = false));
+  const print = (line: string): void => {
+    if (!typing) return void process.stdout.write(`${line}\n`);
+    process.stdout.write(`\r\x1b[K${line}\n`);
+    prompt.prompt(true);
+  };
+  const stack = await startStack({ root, seed, mode, mortal: flag('mortal'), hubPort: Number(value('port') ?? 8899), proxyPort: Number(value('proxy-port') ?? 9101), log: print });
+  describeEnvironment(stack, seed, mode);
+  print(`Lab console: ${stack.hubUrl}`);
+  print(`Player ports: ${(['p1', 'p2', 'p3', 'p4'] as const).map((p) => `${p}=${new URL(stack.network.url(p)).port}`).join('  ')}`);
+  print('Type help for commands.');
+
+  let browser: LabBrowser | null = null;
+  let closing = false;
+  const quit = async (): Promise<void> => {
+    if (closing) return;
+    closing = true;
+    stack.lab.dispose();
+    prompt.close();
+    await browser?.close().catch(() => undefined);
+    await stack.close();
+    process.exit(0);
+  };
+  stack.onQuit = () => void quit();
+  process.on('SIGINT', () => void quit());
+  process.on('SIGTERM', () => void quit());
+  prompt.on('SIGINT', () => void quit());
+  prompt.on('line', (line) => {
+    if (!line.trim()) return prompt.prompt();
+    const reply = stack.lab.execute(line);
+    if (reply === 'quit') return void quit();
+    print(reply);
+  });
+
+  if (!flag('no-browser')) {
+    browser = launch(stack, flag('headless'));
+    browser.process.on('exit', () => void quit());
+  }
+  const tour = value('tour');
+  if (tour) {
+    await waitForFlight(stack, 10 * 60_000);
+    print(stack.lab.execute(`tour run ${tour}`));
+  }
+}
+
+async function main(): Promise<void> {
+  if (flag('help')) {
+    console.log(HELP);
+  } else if (flag('compare')) {
+    const [a, b] = args.slice(args.indexOf('--compare') + 1);
+    if (!a || !b) throw new Error('--compare before.json after.json');
+    const read = (path: string): Report => JSON.parse(readFileSync(resolve(path), 'utf8')) as Report;
+    console.log(compareMarkdown(read(a), read(b)));
+  } else {
+    if (!existsSync(join(root, 'dist-lab', 'web', 'viewer.html'))) throw new Error('the lab pages are not built: npm run lab:build');
+    if (flag('run-tours')) await runTours(args.filter((a) => !a.startsWith('--')));
+    else await interactive();
+  }
+}
+
+main().catch((e: unknown) => {
+  console.error(e instanceof Error ? e.message : e);
+  process.exit(1);
+});

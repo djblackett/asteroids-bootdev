@@ -18,7 +18,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ['tests/**/*.test.ts', 'server/tests/**/*.test.ts', 'multiplayer/tests/**/*.test.ts'],
+    include: ['tests/**/*.test.ts', 'server/tests/**/*.test.ts', 'multiplayer/tests/**/*.test.ts', 'lab/tests/**/*.test.ts'],
     environment: 'node',
   },
 });

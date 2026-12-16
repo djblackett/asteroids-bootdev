@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Hull &amp; Havoc network lab</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./viewer.css" />
+  </head>
+  <body>
+    <header>
+      <strong>NETWORK LAB</strong>
+      <nav id="views"></nav>
+      <div id="overlays"></div>
+      <div class="tour"><select id="tour"></select><button id="run">Run tour</button><button id="stop">Stop</button><span id="progress"></span></div>
+      <form id="command"><input id="line" placeholder="command (help in the terminal), e.g. net p2 latency=150" autocomplete="off" spellcheck="false" /></form>
+    </header>
+    <main>
+      <div id="stage"></div>
+      <aside>
+        <section><h2>Active conditions</h2><div id="conditions"></div></section>
+        <section><h2>Live measurements <small>last 4 s</small></h2><table id="diag"></table><div id="host"></div></section>
+        <section class="grow"><h2>Changes</h2><ul id="log"></ul></section>
+      </aside>
+    </main>
+    <div id="toasts"></div>
+    <script type="module" src="./viewer.ts"></script>
+  </body>
+</html>
