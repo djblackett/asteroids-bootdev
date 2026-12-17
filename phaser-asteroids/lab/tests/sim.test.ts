@@ -42,8 +42,9 @@ describe('offline network lab', () => {
       const scenario = SIM_SCENARIOS.find((s) => s.name === name)!;
       for (const seed of [1, 2]) {
         const label = `${name} seed ${seed}`;
-        const before = runSim(scenario, { strategy: 'legacy', inputPolicy: 'trim', seed });
-        const after = runSim(scenario, { strategy: 'bounded', inputPolicy: 'catchup', seed });
+        // The others drawn as the prediction tables were measured (`npm run lab:sim` does the same): the bots steer by what they see.
+        const before = runSim(scenario, { strategy: 'legacy', inputPolicy: 'trim', seed, interpolation: 'fixed' });
+        const after = runSim(scenario, { strategy: 'bounded', inputPolicy: 'catchup', seed, interpolation: 'fixed' });
         expect(after.correctionsPerMin, label).toBeLessThan(before.correctionsPerMin / 3);
         expect(after.snaps, label).toBeLessThanOrEqual(before.snaps);
         expect(after.screenErrorP95Px, label).toBeLessThanOrEqual(Math.max(5, before.screenErrorP95Px / 10));

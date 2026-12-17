@@ -1,0 +1,40 @@
+{
+  "name": "interpolation",
+  "title": "Drawing other players and the world under a bad download",
+  "description": "P1's download is made late, uneven and interrupted while everything else stays clean, then other players' uploads hiccup and stall (the server's catch-up makes their ships stop and hurry). Run it with --interpolation to compare strategies; read P1's columns first.",
+  "seed": 808,
+  "settleSeconds": 0,
+  "steps": [
+    { "title": "Baseline", "seconds": 12, "set": ["preset broadband all"] },
+    { "title": "P1 download uneven (40±40 ms)", "seconds": 20, "set": ["preset broadband all", "net p1 down latency=40 jitter=40"] },
+    { "title": "P1 download bad (250±120 ms)", "seconds": 22, "set": ["preset broadband all", "net p1 down latency=250 jitter=120"] },
+    {
+      "title": "P1 download hiccups (0.15-0.45 s)",
+      "seconds": 20,
+      "set": ["preset broadband all"],
+      "events": [
+        { "at": 2, "do": "stall p1 0.3 down" },
+        { "at": 5, "do": "stall p1 0.15 down" },
+        { "at": 8, "do": "stall p1 0.45 down" },
+        { "at": 11, "do": "stall p1 0.25 down" },
+        { "at": 14, "do": "stall p1 0.4 down" },
+        { "at": 17, "do": "stall p1 0.2 down" }
+      ]
+    },
+    { "title": "P1 download stalled 2 s", "seconds": 14, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p1 2 down" }] },
+    {
+      "title": "Others' uploads hiccup (catch-up)",
+      "seconds": 18,
+      "set": ["preset broadband all"],
+      "events": [
+        { "at": 2, "do": "stall p2 0.4 up" },
+        { "at": 5, "do": "stall p3 0.3 up" },
+        { "at": 8, "do": "stall p4 0.45 up" },
+        { "at": 11, "do": "stall p2 0.25 up" },
+        { "at": 14, "do": "stall p3,p4 0.35 up" }
+      ]
+    },
+    { "title": "P2 upload stalled 2 s (catch-up)", "seconds": 14, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p2 2 up" }] },
+    { "title": "Everyone's download uneven (25±25 ms)", "seconds": 18, "set": ["preset broadband all", "net all down latency=25 jitter=25"] }
+  ]
+}

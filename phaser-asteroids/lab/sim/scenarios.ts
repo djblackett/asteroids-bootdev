@@ -77,3 +77,63 @@ export const SIM_SCENARIOS: readonly SimScenario[] = [
     ],
   },
 ];
+
+const named = (name: string): SimScenario => SIM_SCENARIOS.find((s) => s.name === name) as SimScenario;
+
+/** Short download hiccups at irregular moments, as Wi-Fi and mobile links have: 0.08 to 0.45 s. */
+const DOWN_HICCUPS = [0.12, 0.3, 0.08, 0.45, 0.2, 0.15, 0.35, 0.1, 0.25, 0.4, 0.18, 0.28];
+
+/**
+ * The interpolation lab's scenarios (`npm run lab:interp`): what player 1 sees of everything else. Downstream trouble is player 1's
+ * own download; the catch-up input policy is seen in other players' ships, whose uploads misbehave.
+ */
+export const INTERP_SCENARIOS: readonly SimScenario[] = [
+  named('healthy'),
+  named('far'),
+  named('jitter'),
+  named('bad-down'),
+  // As the live `interpolation` tour does it: the download turns bad while playing, and the client's clock has to find out.
+  { name: 'bad-onset', title: 'P1 download turns 250±120 ms after 4 s', seconds: 30, link: broadband, down: bad, downFrom: 4 },
+  {
+    name: 'down-hiccups',
+    title: 'P1 download hiccups of 0.08 to 0.45 s, every 3 s or so',
+    seconds: 40,
+    link: broadband,
+    interruptions: DOWN_HICCUPS.map((seconds, i): Interruption => ({ at: 2 + i * 3.1 + (i % 3) * 0.4, seconds, dirs: ['down'] })),
+  },
+  named('down-stalls'),
+  named('stalls'),
+  {
+    // The catch-up policy as others see it: these ships stop, then hurry along the path their player flew.
+    name: 'others-hiccups',
+    title: 'P2 to P4 upload hiccups of 0.2 to 0.45 s (their ships wait, then catch up)',
+    seconds: 40,
+    link: broadband,
+    interruptions: [1, 2, 3].flatMap((p) => [0.2, 0.3, 0.4, 0.25, 0.35, 0.45, 0.3].map((seconds, i): Interruption => ({ at: 2 + p * 1.1 + 5 * i, seconds, dirs: ['up'], players: [p] }))),
+  },
+  {
+    name: 'others-stalls',
+    title: 'P2 upload stalls of 0.5, 2 and 6 s; P3 both ways 2 s',
+    seconds: 40,
+    link: broadband,
+    interruptions: [
+      { at: 4, seconds: 0.5, dirs: ['up'], players: [1] },
+      { at: 12, seconds: 2, dirs: ['up'], players: [1] },
+      { at: 22, seconds: 6, dirs: ['up'], players: [1] },
+      { at: 8, seconds: 2, dirs: ['up', 'down'], players: [2] },
+    ],
+  },
+  {
+    name: 'versus-mixed',
+    title: 'Versus: P1 download 40±40 ms with hiccups, P2 to P4 upload hiccups',
+    seconds: 40,
+    mode: 'versus',
+    link: broadband,
+    down: { latencyMs: 40, jitterMs: 40 },
+    interruptions: [
+      ...DOWN_HICCUPS.slice(0, 8).map((seconds, i): Interruption => ({ at: 3 + i * 4.6, seconds, dirs: ['down'] })),
+      ...[1, 2, 3].flatMap((p) => [0.25, 0.4, 0.3].map((seconds, i): Interruption => ({ at: 4 + p * 1.7 + 11 * i, seconds, dirs: ['up'], players: [p] }))),
+    ],
+  },
+  named('combat'),
+];

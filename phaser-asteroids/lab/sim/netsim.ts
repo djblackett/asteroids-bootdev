@@ -19,7 +19,8 @@ import { GameServer, type Session } from '../../src/net/server/gameServer';
 import type { Member, Room } from '../../src/net/server/room';
 import { FIXED_DT } from '../../src/replay/constants';
 import { JumpDetector, stats } from '../shared/measure';
-import { botViewOf, createBot } from '../web/bot';
+import { botViewOf, createBot, type BotView } from '../web/bot';
+import { TruthRecorder, type RemoteTrace } from './remote';
 
 export type Direction = 'up' | 'down';
 
@@ -36,6 +37,8 @@ export interface Interruption {
   dirs: Direction[];
   /** All four players instead of only the watched one (player 1). */
   everyone?: boolean;
+  /** These players (0 is player 1) instead of only the watched one. */
+  players?: number[];
 }
 
 export interface SimScenario {
@@ -49,6 +52,8 @@ export interface SimScenario {
   link: LinkSpec;
   up?: LinkSpec;
   down?: LinkSpec;
+  /** Player 1's `down` link starts this many measured seconds in (before then: `link`), as when a live step changes conditions. */
+  downFrom?: number;
   interruptions?: Interruption[];
 }
 
@@ -61,6 +66,16 @@ export interface SimOptions {
   fps?: readonly number[];
   /** Strategy for the other three clients (default: the same). */
   othersStrategy?: PredictionStrategyName;
+  /** How player 1 interpolates everything else (default: the client's default), and the other three (default: the same). */
+  interpolation?: string;
+  othersInterpolation?: string;
+  /** Record what player 1 received and drew, and where everything really was, for `replayRemote`. */
+  trace?: boolean;
+  /**
+   * What the autopilots steer by. `drawn` (default): their own screen, as a person would. `snapshot`: the newest snapshot as it
+   * arrived, so that nothing the interpolation does can reach the commands (the isolation test).
+   */
+  botSees?: 'drawn' | 'snapshot';
 }
 
 /** What player 1 saw over the measured part of a run. */
@@ -101,6 +116,10 @@ export interface SimResult {
   /** Times the server's ship lost a life, and its final score: gameplay, not presentation. */
   hits: number;
   score: number;
+  /** With `trace`: player 1's snapshots, frames and the server's truth. */
+  trace?: RemoteTrace;
+  /** A digest of every command every client sent and of the server's ships at the end: equal digests, equal games. */
+  gameDigest: string;
 }
 
 const TICK_MS = 1000 / 60;
@@ -114,11 +133,14 @@ class Link {
     private readonly spec: LinkSpec,
     private readonly stalls: Array<[number, number]>,
     private readonly rng: () => number,
+    /** Before this time (ms), `before` instead of `spec`. */
+    private readonly change?: { at: number; before: LinkSpec },
   ) {}
 
   send(now: number, text: string): void {
-    const jitter = this.spec.jitterMs > 0 ? (this.rng() * 2 - 1) * this.spec.jitterMs : 0;
-    let at = Math.max(now + Math.max(0, this.spec.latencyMs + jitter), this.lastAt);
+    const spec = this.change && now < this.change.at ? this.change.before : this.spec;
+    const jitter = spec.jitterMs > 0 ? (this.rng() * 2 - 1) * spec.jitterMs : 0;
+    let at = Math.max(now + Math.max(0, spec.latencyMs + jitter), this.lastAt);
     // A stall holds everything that would arrive during it; it all arrives when the link comes back.
     for (const [start, end] of this.stalls) if (at >= start && at < end) at = end;
     this.lastAt = at;
@@ -165,17 +187,19 @@ export function runSim(scenario: SimScenario, options: SimOptions): SimResult {
   const mode = scenario.mode ?? 'coop';
   const fps = options.fps ?? [60, 58, 59, 57];
   let now = 0;
+  let digest = 0;
   const inputPolicy = options.inputPolicy ?? DEFAULT_INPUT_POLICY;
   const server = new GameServer({ seed: options.seed, clock: () => now, timing: { countdownTicks: 30, resultsTicks: 60 }, inputPolicy });
 
   const stallsFor = (player: number, dir: Direction): Array<[number, number]> =>
     (scenario.interruptions ?? [])
-      .filter((i) => (i.everyone || player === 0) && i.dirs.includes(dir))
+      .filter((i) => (i.everyone || (i.players ? i.players.includes(player) : player === 0)) && i.dirs.includes(dir))
       .map((i) => [warmupMs + i.at * 1000, warmupMs + (i.at + i.seconds) * 1000]);
 
   const clients: SimClient[] = [0, 1, 2, 3].map((index) => {
     const up = new Link(index === 0 ? (scenario.up ?? scenario.link) : scenario.link, stallsFor(index, 'up'), seededRng(options.seed * 31 + index * 2 + 1));
-    const down = new Link(index === 0 ? (scenario.down ?? scenario.link) : scenario.link, stallsFor(index, 'down'), seededRng(options.seed * 31 + index * 2 + 2));
+    const change = index === 0 && scenario.down && scenario.downFrom !== undefined ? { at: warmupMs + scenario.downFrom * 1000, before: scenario.link } : undefined;
+    const down = new Link(index === 0 ? (scenario.down ?? scenario.link) : scenario.link, stallsFor(index, 'down'), seededRng(options.seed * 31 + index * 2 + 2), change);
     const listeners = new Set<(m: ServerMessage) => void>();
     const session = server.connect({ send: (text) => down.send(now, text), close: () => undefined }, `sim${index}`);
     if (!session) throw new Error('server refused a simulated client');
@@ -189,13 +213,17 @@ export function runSim(scenario: SimScenario, options: SimOptions): SimResult {
       },
       onState: () => () => undefined,
       send: (m: ClientMessage) => {
-        up.send(now, JSON.stringify(m));
+        const text = JSON.stringify(m);
+        if (m.t === 'in') digest = hash(digest, `${index}${text}`);
+        up.send(now, text);
         return true;
       },
     };
+    const interpolation = index === 0 ? options.interpolation : (options.othersInterpolation ?? options.interpolation);
     const online = new OnlineGame(conn as unknown as NetConnection, {
       now: () => now,
       prediction: index === 0 ? options.strategy : (options.othersStrategy ?? options.strategy),
+      ...(interpolation ? { interpolation } : {}),
     });
     const client: SimClient = {
       index,
@@ -228,6 +256,8 @@ export function runSim(scenario: SimScenario, options: SimOptions): SimResult {
     return client;
   });
   const target = clients[0] as SimClient;
+  const truth = options.trace ? new TruthRecorder(warmupMs, endMs) : null;
+  if (truth) target.online.interpolator.record = true;
 
   // --- what is measured ----------------------------------------------------------------------------------------------------------
   const predictedBySeq = new Map<number, { x: number; y: number; epoch: string }>();
@@ -286,6 +316,7 @@ export function runSim(scenario: SimScenario, options: SimOptions): SimResult {
     for (const c of clients) {
       for (const text of c.down.take(now)) {
         const m = JSON.parse(text) as ServerMessage;
+        if (truth && c === target && m.t === 'snap') truth.arrival(now, text);
         for (const fn of [...c.listeners]) fn(m);
       }
       for (const text of c.up.take(now)) {
@@ -300,6 +331,7 @@ export function runSim(scenario: SimScenario, options: SimOptions): SimResult {
       room = room ?? [...server.rooms.values()][0] ?? null;
       if (room && !targetMember) targetMember = room.members.find((m) => m.id === target.session.id) ?? null;
       observeAck(true);
+      if (truth && room?.sim && (room.phase === 'playing' || room.phase === 'results')) truth.tick(now, room);
       const sim = room?.sim;
       if (sim && room?.phase === 'playing') {
         const ship = shipOf();
@@ -322,10 +354,11 @@ export function runSim(scenario: SimScenario, options: SimOptions): SimResult {
       c.sentThisFrame = false;
       const hostile = c.online.room?.mode === 'versus';
       c.online.update(dt, (): PlayerInput => {
-        const view = botViewOf(c.frame, hostile);
+        const view = options.botSees === 'snapshot' ? snapshotView(c, hostile) : botViewOf(c.frame, hostile);
         return view ? c.bot(view, FIXED_DT) : { rotate: 0, move: 0, shoot: false, laser: false, boost: false };
       });
       c.frame = c.online.room && (c.online.room.phase === 'playing' || c.online.room.phase === 'results') ? c.online.frame() : null;
+      if (c === target && truth) truth.frame(now, c.online, c.frame !== null);
       lobbyStep(c);
       if (c === target) measure(dt);
     }
@@ -427,5 +460,31 @@ export function runSim(scenario: SimScenario, options: SimOptions): SimResult {
     recoveryMs,
     hits,
     score: shipOf()?.score ?? 0,
+    ...(truth ? { trace: truth.finish(scenario, options.seed) } : {}),
+    gameDigest: `${digest.toString(16)}:${(room?.sim?.players ?? []).map((p) => `${p.playerNumber}@${p.position.x.toFixed(3)},${p.position.y.toFixed(3)}/${p.lives}/${p.score}`).join(';')}`,
+  };
+}
+
+/** FNV-1a over a string, continued from `h`. */
+function hash(h: number, text: string): number {
+  let x = h ^ 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) x = Math.imul(x ^ text.charCodeAt(i), 0x01000193);
+  return x >>> 0;
+}
+
+/** The autopilot's view from the newest snapshot as it arrived, not from what was drawn (only the local ship comes from the frame). */
+function snapshotView(c: SimClient, hostile: boolean): BotView | null {
+  const frame = c.frame;
+  const newest = c.online.buffer.newest;
+  if (!frame?.me || !newest) return null;
+  const view = botViewOf(frame, hostile) as BotView;
+  return {
+    ...view,
+    targets: [
+      ...newest.asteroids.filter((a) => !a.dying).map((a) => ({ x: a.x, y: a.y, r: a.radius })),
+      ...newest.ufos.map((u) => ({ x: u.x, y: u.y, r: u.type === 'small' ? 15 : 30 })),
+    ],
+    hazards: newest.ufoShots.map((s) => ({ x: s.x, y: s.y, r: 5 })),
+    ships: newest.ships.filter((s) => s.playerNumber !== frame.myShip && s.lives > 0).map((s) => ({ x: s.x, y: s.y, r: 20 })),
   };
 }

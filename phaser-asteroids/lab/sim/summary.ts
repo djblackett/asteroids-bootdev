@@ -9,7 +9,7 @@ export interface Variant {
   inputPolicy: InputPolicy;
 }
 
-type Numeric = Exclude<{ [K in keyof SimResult]: SimResult[K] extends number ? K : never }[keyof SimResult], 'seed'>;
+type Numeric = Exclude<{ [K in keyof SimResult]-?: SimResult[K] extends number ? K : never }[keyof SimResult], 'seed'>;
 
 const COLUMNS: Array<[Numeric | 'recoveryMeanMs' | 'recoveryMaxMs', string, number]> = [
   ['correctionsPerMin', 'corrections /min', 0],

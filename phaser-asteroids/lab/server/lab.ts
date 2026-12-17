@@ -3,6 +3,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import type { RunningHost } from '../../multiplayer/server';
 import { PLAYER_LIVES } from '../../src/core/constants';
 import { DEFAULT_PREDICTION, type PredictionStrategyName } from '../../src/net/client/prediction';
+import { DEFAULT_INTERPOLATION, type InterpolationStrategyName } from '../../src/net/client/interpolation';
 import { DEFAULT_INPUT_POLICY, type InputPolicy } from '../../src/net/protocol';
 import type { Member, Room } from '../../src/net/server/room';
 import type { SnapshotEncoder } from '../../src/net/snapshotCodec';
@@ -53,9 +54,10 @@ function seatView(m: Member, room: Room | null): SeatView {
 
 export class Lab {
   view: View = 'split';
-  overlays: Record<OverlayKind, boolean> = { predicted: false, authoritative: false, rendered: false };
+  overlays: Record<OverlayKind, boolean> = { predicted: false, authoritative: false, rendered: false, interp: false };
   bots: Record<PlayerKey, boolean> = { p1: true, p2: true, p3: true, p4: true };
   prediction: Record<PlayerKey, PredictionStrategyName> = { p1: DEFAULT_PREDICTION, p2: DEFAULT_PREDICTION, p3: DEFAULT_PREDICTION, p4: DEFAULT_PREDICTION };
+  interpolation: Record<PlayerKey, InterpolationStrategyName> = { p1: DEFAULT_INTERPOLATION, p2: DEFAULT_INTERPOLATION, p3: DEFAULT_INTERPOLATION, p4: DEFAULT_INTERPOLATION };
   inputPolicy: InputPolicy;
   readonly recorder: Recorder;
   private readonly runner: TourRunner;
@@ -144,6 +146,11 @@ export class Lab {
         for (const p of command.targets) this.recorder.addEvent(p, `prediction: ${command.strategy}`);
         this.publishState();
         return `prediction ${PLAYERS.map((p) => `${p}=${this.prediction[p]}`).join(' ')}`;
+      case 'interp':
+        for (const p of command.targets) this.interpolation[p] = command.strategy;
+        for (const p of command.targets) this.recorder.addEvent(p, `interpolation: ${command.strategy}`);
+        this.publishState();
+        return `interpolation ${PLAYERS.map((p) => `${p}=${this.interpolation[p]}`).join(' ')}`;
       case 'inputs':
         this.setInputPolicy(command.policy);
         return `server input policy: ${command.policy}`;
@@ -274,6 +281,7 @@ export class Lab {
       bots: this.bots,
       prediction: this.prediction,
       inputPolicy: this.inputPolicy,
+      interpolation: this.interpolation,
       tour: tour
         ? { name: tour.name, title: tour.title, step: this.runner.index + 1, steps: tour.steps.length, stepTitle: this.currentStep()?.title ?? '', secondsLeft: Math.ceil(this.runner.secondsLeft) }
         : null,
@@ -354,10 +362,12 @@ export class Lab {
     }
     // Lab-only reach into the room, so the truth carries the very ids the clients see.
     const encoder = (room as unknown as { encoder: SnapshotEncoder }).encoder;
-    if (this.overlays.authoritative) {
+    if (room.phase === 'playing') {
       this.options.send('client', {
         t: 'truth',
-        ships: sim.players.filter((p) => p.lives > 0).map((p) => [p.playerNumber, p.position.x, p.position.y]),
+        tick: room.tickCount,
+        round: room.round,
+        ships: sim.players.filter((p) => p.lives > 0).map((p) => [p.playerNumber, p.position.x, p.position.y, p.lives * 2 + (p.isRespawning ? 1 : 0)]),
         ast: sim.asteroids.filter((a) => a.alive).map((a) => [encoder.idOf(a), a.position.x, a.position.y, a.radius]),
       });
     }

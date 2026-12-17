@@ -5,10 +5,15 @@
  *   npm run lab:sim -- --scenarios up-stalls,combat --variants legacy/trim,bounded/catchup --seeds 1-3
  *
  * A variant is a client prediction strategy and a server input policy: `legacy/trim` is the code before this work.
+ *
+ * Every client draws the others with `--interpolation` (default `fixed`, the drawing these tables were first measured with). The
+ * bots steer by what they see, so another interpolation flies other paths through the same conditions: compare prediction
+ * variants with the interpolation held the same. docs/multiplayer-interpolation.md has the interpolation lab (`lab:interp`).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isInterpolationStrategy } from '../../src/net/client/interpolation';
 import { isPredictionStrategy } from '../../src/net/client/prediction';
 import { INPUT_POLICIES, type InputPolicy } from '../../src/net/protocol';
 import { runSim, type SimResult } from './netsim';
@@ -43,6 +48,8 @@ const variants = (value('variants') ?? STANDARD_VARIANTS).split(',').map((text):
 const wanted = value('scenarios')?.split(',');
 const scenarios = wanted ? wanted.map((n) => SIM_SCENARIOS.find((s) => s.name === n) ?? fail(`no scenario "${n}"`)) : [...SIM_SCENARIOS];
 const seeds = seedList(value('seeds') ?? '1-5');
+const interpolation = value('interpolation') ?? 'fixed';
+if (!isInterpolationStrategy(interpolation)) fail(`no interpolation strategy "${interpolation}"`);
 
 function fail(message: string): never {
   throw new Error(message);
@@ -53,7 +60,7 @@ const started = Date.now();
 for (const scenario of scenarios) {
   for (const { strategy, inputPolicy } of variants) {
     for (const seed of seeds) {
-      results.push(runSim(scenario, { strategy, inputPolicy, seed }));
+      results.push(runSim(scenario, { strategy, inputPolicy, seed, interpolation }));
     }
   }
   process.stdout.write(`${scenario.name} done\n`);
@@ -61,7 +68,7 @@ for (const scenario of scenarios) {
 const markdown = simMarkdown(results, scenarios, variants, seeds);
 const dir = join(root, 'lab', 'results', `${new Date().toISOString().replaceAll(':', '-').replace('.', '-')}-sim`);
 mkdirSync(dir, { recursive: true });
-writeFileSync(join(dir, 'report.json'), JSON.stringify({ createdAt: new Date().toISOString(), seeds, variants, results }, null, 2));
+writeFileSync(join(dir, 'report.json'), JSON.stringify({ createdAt: new Date().toISOString(), seeds, variants, interpolation, results }, null, 2));
 writeFileSync(join(dir, 'report.md'), markdown);
 console.log(markdown);
 console.log(`${results.length} runs in ${((Date.now() - started) / 1000).toFixed(0)} s. Report: ${join(dir, 'report.md')}`);

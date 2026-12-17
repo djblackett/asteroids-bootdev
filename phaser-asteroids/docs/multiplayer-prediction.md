@@ -1,7 +1,8 @@
 # Local prediction under bad connections
 
 How your own ship is predicted, corrected and drawn when the connection misbehaves, and why. Measured with the
-[network laboratory](multiplayer-lab.md), offline and in the browser. Remote ships' interpolation is not part of this.
+[network laboratory](multiplayer-lab.md), offline and in the browser. How other players and the world are drawn is in
+[multiplayer-interpolation.md](multiplayer-interpolation.md).
 
 ## What was wrong
 

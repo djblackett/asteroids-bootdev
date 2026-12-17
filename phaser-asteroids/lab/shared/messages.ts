@@ -4,6 +4,7 @@
  */
 import type { WorldSnapshot } from '../../src/net/snapshotCodec';
 import type { PredictionStrategyName } from '../../src/net/client/prediction';
+import type { InterpolationStrategyName } from '../../src/net/client/interpolation';
 import type { InputPolicy, RoomMode } from '../../src/net/protocol';
 import type { Conditions, PlayerKey } from './conditions';
 import type { OverlayKind, View } from './commands';
@@ -39,6 +40,8 @@ export interface LabState {
   /** Each client's prediction strategy, and the server's late-command policy. */
   prediction: Record<PlayerKey, PredictionStrategyName>;
   inputPolicy: InputPolicy;
+  /** How each client draws everything but its own ship. */
+  interpolation: Record<PlayerKey, InterpolationStrategyName>;
   tour: { name: string; title: string; step: number; steps: number; stepTitle: string; secondsLeft: number } | null;
   tours: Array<{ name: string; title: string }>;
 }
@@ -55,8 +58,11 @@ export type ToPage =
   | { t: 'diag'; players: Record<PlayerKey, Diagnostics>; host: { serverHz: number; stallMs: number } }
   /** The server's room clock, so a page can tell how old a snapshot really is. */
   | { t: 'clock'; tick: number; at: number; roomCode: string | null; mode: RoomMode; phase: string }
-  /** Where things are on the server right now: `[playerNumber, x, y]` and `[asteroidId, x, y, radius]`. */
-  | { t: 'truth'; ships: Array<[number, number, number]>; ast: Array<[number, number, number, number]> }
+  /**
+   * Where things are on the server at `tick`, every tick while playing: `[playerNumber, x, y, lives * 2 + respawning]` and
+   * `[asteroidId, x, y, radius]`. Measures what the clients draw, and the `authoritative` overlay.
+   */
+  | { t: 'truth'; tick: number; round: number; ships: Array<[number, number, number, number]>; ast: Array<[number, number, number, number]> }
   | { t: 'world'; round: number; tick: number; world: WorldSnapshot };
 
 export type FromPage =

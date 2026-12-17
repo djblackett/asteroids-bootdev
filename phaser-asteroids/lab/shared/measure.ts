@@ -110,8 +110,23 @@ export interface ClientSample {
   ownJumpsPx: number[];
   remoteJumpsPx: number[];
   worldJumpsPx: number[];
+  /** Other players' shots (a shot flies straight at a steady speed: any departure is a jump). */
+  shotJumpsPx: number[];
   /** Time between consecutive snapshot arrivals. */
   snapshotGapMs: number[];
+  /** Remote entities (src/net/client/interpolation.ts), each drawn frame while playing. How far behind the server's clock the world was drawn (ms). */
+  renderDelayMs: number[];
+  /** Drawn frames; of those, frames drawn past the newest snapshot (an underrun), and frames with something held (beyond its extrapolation bound). */
+  drawnFrames: number;
+  underrunFrames: number;
+  holdingFrames: number;
+  /** Underruns that ended in this sample: how long each lasted (ms). */
+  underrunMs: number[];
+  /** Remote ships and asteroids: drawn position against the server's at the drawn tick (px; a ship in another life is skipped). */
+  remoteErrorPx: number[];
+  worldErrorPx: number[];
+  /** After each underrun: how long until every remote ship and asteroid was back within reach of the truth (ms). */
+  recoveryMs: number[];
   rttMs: number | null;
   snapshots: number;
   unacked: number;
@@ -131,7 +146,16 @@ export const emptySample = (): ClientSample => ({
   ownJumpsPx: [],
   remoteJumpsPx: [],
   worldJumpsPx: [],
+  shotJumpsPx: [],
   snapshotGapMs: [],
+  renderDelayMs: [],
+  drawnFrames: 0,
+  underrunFrames: 0,
+  holdingFrames: 0,
+  underrunMs: [],
+  remoteErrorPx: [],
+  worldErrorPx: [],
+  recoveryMs: [],
   rttMs: null,
   snapshots: 0,
   unacked: 0,

@@ -19,6 +19,7 @@ import type { TouchControls } from '../input/touchControls';
 import { ConnectionError, NetConnection } from '../net/client/connection';
 import { OnlineGame, type OnlineFrame } from '../net/client/onlineGame';
 import { isPredictionStrategy, type PredictionMode, type PredictionStrategyName } from '../net/client/prediction';
+import { isInterpolationStrategy, type InterpolationStrategyName } from '../net/client/interpolation';
 import { inviteLink, multiplayerUrl } from '../net/client/serverUrl';
 import { SERVER_TICK_RATE, normalizeRoomCode, type ServerMessage } from '../net/protocol';
 import { nativeBack } from '../platform/nativeBack';
@@ -77,6 +78,8 @@ export class OnlineScene extends Phaser.Scene {
   private linkWarning: { mode: Exclude<PredictionMode, 'live'>; at: number } | null = null;
   /** `?prediction=legacy` (and the other strategy names) for comparing prediction by hand. */
   private prediction: PredictionStrategyName | undefined;
+  /** `?interpolation=fixed` (and the other strategy names) for comparing how other players and the world are drawn. */
+  private interpolation: InterpolationStrategyName | undefined;
   private held!: HeldKeys;
   private pads!: GamepadHub;
   private touch!: TouchControls;
@@ -129,6 +132,8 @@ export class OnlineScene extends Phaser.Scene {
     this.wantRoom = normalizeRoomCode(params.get('room') ?? '');
     const prediction = params.get('prediction') ?? '';
     this.prediction = isPredictionStrategy(prediction) ? prediction : undefined;
+    const interpolation = params.get('interpolation') ?? '';
+    this.interpolation = isInterpolationStrategy(interpolation) ? interpolation : undefined;
     this.linkWarning = null;
     const stored = lastNickname();
     this.name = stored && stored !== 'Anonymous' ? stored : '';
@@ -231,7 +236,7 @@ export class OnlineScene extends Phaser.Scene {
     // A seat this tab still holds is asked for again, so connecting after a lost connection cannot leave two of one player.
     const seat = token ?? seatStorage()?.getItem(TOKEN_KEY) ?? undefined;
     const conn = new NetConnection({ url: multiplayerUrl(window.location), name: this.name, ...(seat ? { token: seat } : {}) });
-    const online = new OnlineGame(conn, { prediction: this.prediction });
+    const online = new OnlineGame(conn, { prediction: this.prediction, interpolation: this.interpolation });
     this.conn = conn;
     this.online = online;
     if (new URLSearchParams(window.location.search).has('debug')) {

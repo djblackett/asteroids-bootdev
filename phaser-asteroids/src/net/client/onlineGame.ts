@@ -25,13 +25,11 @@ import {
   type RoomSummary,
   type ServerMessage,
 } from '../protocol';
-import { decodeSnapshot, type DecodedSnapshot, type NetMover, type NetShip } from '../snapshotCodec';
+import { decodeSnapshot, type DecodedSnapshot, type NetAsteroid, type NetShip } from '../snapshotCodec';
 import type { NetConnection } from './connection';
+import { Interpolator, type InterpolationStrategyName } from './interpolation';
 import { Predictor, type PredictionStrategyName } from './prediction';
-import { INTERPOLATION_DELAY_TICKS, ServerClock, SnapshotBuffer, lerp, lerpAngle, type Bracket } from './timeline';
-
-/** A ship (or anything) that moved further than this between two snapshots jumped (respawn): it is not slid across the screen. */
-const TELEPORT_DISTANCE = 150;
+import { ServerClock, SnapshotBuffer } from './timeline';
 /** Events this far behind what is being drawn (0.5 s) arrived in the backlog of a stall: playing them all at once is noise. */
 const STALE_EVENT_TICKS = SERVER_TICK_RATE / 2;
 /**
@@ -61,6 +59,8 @@ export interface OnlineGameOptions {
   now?: () => number;
   /** How the local ship is predicted (default `bounded`; the network lab switches it at run time). */
   prediction?: PredictionStrategyName;
+  /** How everything else is interpolated (see interpolation.ts; the lab also takes a name with settings, `hybrid:ship=0`). */
+  interpolation?: InterpolationStrategyName | string;
 }
 
 /**
@@ -76,6 +76,7 @@ export class OnlineGame {
   readonly buffer = new SnapshotBuffer();
   readonly clock = new ServerClock();
   readonly predictor = new Predictor();
+  readonly interpolator: Interpolator;
   readonly particles = new ParticleSystem();
   /** Snapshots received (all rounds). */
   snapshotsReceived = 0;
@@ -98,6 +99,7 @@ export class OnlineGame {
   ) {
     this.now = options.now ?? (() => performance.now());
     if (options.prediction) this.predictor.setStrategy(options.prediction);
+    this.interpolator = new Interpolator(this.buffer, this.clock, options.interpolation);
     this.stop = conn.on((m) => this.handle(m));
     conn.onState((s) => {
       if (s === 'reconnecting') {
@@ -165,6 +167,7 @@ export class OnlineGame {
           this.room = null;
           this.resetRound();
           this.clock.reset();
+          this.interpolator.reset();
         }
         break;
       case 'room': {
@@ -191,6 +194,7 @@ export class OnlineGame {
         if (newest && newest.round !== snap.round) this.resetRound();
         this.snapshotsReceived++;
         this.clock.observe(snap.tick, this.now());
+        this.interpolator.observe(snap.tick, this.now());
         this.buffer.push(snap);
         this.predictor.reconcile(snap.me, snap.ack, snap.idle, this.now());
         break;
@@ -205,6 +209,7 @@ export class OnlineGame {
 
   private resetRound(): void {
     this.buffer.clear();
+    this.interpolator.reset();
     this.predictor.reset();
     this.outbox = [];
     this.seenDying.clear();
@@ -267,7 +272,7 @@ export class OnlineGame {
 
   /** The tick everything but the local ship is drawn at. */
   renderTick(): number {
-    return this.clock.serverTick(this.now()) - INTERPOLATION_DELAY_TICKS;
+    return this.interpolator.renderTick(this.now());
   }
 
   /**
@@ -306,14 +311,14 @@ export class OnlineGame {
 
   /** What to draw now. Null until the first snapshot of the round. */
   frame(): OnlineFrame | null {
-    const bracket = this.buffer.bracket(this.renderTick());
     const newest = this.buffer.newest;
-    if (!bracket || !newest) return null;
-    const { from, to, alpha } = bracket;
-    const myShip = newest.me ? this.myShip : null;
+    const myShip = newest?.me ? this.myShip : null;
+    const remote = this.interpolator.render(this.now(), myShip);
+    if (!remote || !newest) return null;
+    const { to } = remote;
 
-    const asteroids = this.interpolateAsteroids(bracket);
-    const ships = this.interpolateShips(bracket, myShip);
+    const asteroids = remote.asteroids.map((a) => this.drawableAsteroid(a));
+    const ships = remote.ships;
     const drawn = this.predictor.drawn();
     const drawnShips: DrawableShip[] = ships.map((s) => toDrawable(s, s.drawX, s.drawY));
     let me: PlayerState | null = null;
@@ -331,23 +336,15 @@ export class OnlineGame {
     // The local ship's shots are drawn where the prediction says they are (as far ahead as the ship itself); everyone else's
     // with the rest of the world.
     const ahead = this.predictor.leadTicks / SERVER_TICK_RATE;
-    const otherShots = interpolateMovers(bracket.from.shots, bracket.to.shots, alpha).filter((s) => s.owner !== myShip);
     const ownShots = newest.shots.filter((s) => s.owner === myShip && myShip !== null).map((s) => ({ ...s, x: s.x + s.vx * ahead, y: s.y + s.vy * ahead }));
-    const shots = [...otherShots, ...ownShots];
+    const shots = [...remote.shots, ...ownShots];
 
     const world: WorldView = {
       asteroids,
-      powerups: interpolateMovers(from.powerups.map(asMover), to.powerups.map(asMover), alpha).map((p, i) => {
-        const source = to.powerups.find((q) => q.id === p.id) ?? to.powerups[i];
-        return { alive: true, type: source?.type ?? 'shield', position: { x: p.x, y: p.y }, radius: POWERUP_RADIUS, lifetime: source?.lifetime ?? 10 };
-      }),
+      powerups: remote.powerups.map((p) => ({ alive: true, type: p.type, position: { x: p.x, y: p.y }, radius: POWERUP_RADIUS, lifetime: p.lifetime })),
       shots: shots.map((s) => ({ alive: true, owner: s.owner, position: { x: s.x, y: s.y }, radius: SHOT_RADIUS, charged: s.charged, velocity: { x: s.vx, y: s.vy } })),
-      ufos: interpolateMovers(from.ufos.map(asMover), to.ufos.map(asMover), alpha).map((u) => {
-        const source = to.ufos.find((q) => q.id === u.id);
-        const type = source?.type ?? 'large';
-        return { alive: true, position: { x: u.x, y: u.y }, radius: UFO_STATS[type].radius, type, blinkState: source?.blink ?? false };
-      }),
-      ufoShots: interpolateMovers(from.ufoShots, to.ufoShots, alpha).map((s) => ({ alive: true, position: { x: s.x, y: s.y }, radius: UFO_SHOT_RADIUS })),
+      ufos: remote.ufos.map((u) => ({ alive: true, position: { x: u.x, y: u.y }, radius: UFO_STATS[u.type].radius, type: u.type, blinkState: u.blink })),
+      ufoShots: remote.ufoShots.map((s) => ({ alive: true, position: { x: s.x, y: s.y }, radius: UFO_SHOT_RADIUS })),
       players: drawnShips,
       pickupFlashes: to.pickupFlashes,
       particles: this.particles,
@@ -371,54 +368,24 @@ export class OnlineGame {
     };
   }
 
-  private interpolateAsteroids({ from, to, alpha }: Bracket): DrawableAsteroid[] {
-    const before = new Map(from.asteroids.map((a) => [a.id, a]));
-    return to.asteroids.map((a) => {
-      const old = before.get(a.id);
-      const near = old && Math.hypot(old.x - a.x, old.y - a.y) < TELEPORT_DISTANCE;
-      const x = near ? lerp(old.x, a.x, alpha) : a.x;
-      const y = near ? lerp(old.y, a.y, alpha) : a.y;
-      if (a.dying && !this.seenDying.has(a.id)) {
-        this.seenDying.add(a.id);
-        emitBurst(this.particles, x, y, Math.round(8 + a.radius / 3), defaultRng);
-      }
-      return {
-        position: { x, y },
-        radius: a.radius,
-        archetype: a.archetype,
-        hitPoints: a.hitPoints,
-        maxHitPoints: a.maxHitPoints,
-        dying: a.dying,
-        deathTimer: a.deathTimer,
-        hitFlashTimer: a.hitFlashTimer,
-        shakeOffset: a.dying ? { x: uniform(defaultRng, -3, 3), y: uniform(defaultRng, -3, 3) } : { x: 0, y: 0 },
-        alive: true,
-      };
-    });
+  private drawableAsteroid(a: NetAsteroid): DrawableAsteroid {
+    if (a.dying && !this.seenDying.has(a.id)) {
+      this.seenDying.add(a.id);
+      emitBurst(this.particles, a.x, a.y, Math.round(8 + a.radius / 3), defaultRng);
+    }
+    return {
+      position: { x: a.x, y: a.y },
+      radius: a.radius,
+      archetype: a.archetype,
+      hitPoints: a.hitPoints,
+      maxHitPoints: a.maxHitPoints,
+      dying: a.dying,
+      deathTimer: a.deathTimer,
+      hitFlashTimer: a.hitFlashTimer,
+      shakeOffset: a.dying ? { x: uniform(defaultRng, -3, 3), y: uniform(defaultRng, -3, 3) } : { x: 0, y: 0 },
+      alive: true,
+    };
   }
-
-  private interpolateShips({ from, to, alpha }: Bracket, myShip: number | null): OnlineFrame['ships'] {
-    const before = new Map(from.ships.map((s) => [s.playerNumber, s]));
-    return to.ships.map((s) => {
-      const old = before.get(s.playerNumber);
-      if (s.playerNumber === myShip || !old || Math.hypot(old.x - s.x, old.y - s.y) > TELEPORT_DISTANCE) {
-        return { ...s, drawX: s.x, drawY: s.y };
-      }
-      return { ...s, rotation: lerpAngle(old.rotation, s.rotation, alpha), drawX: lerp(old.x, s.x, alpha), drawY: lerp(old.y, s.y, alpha) };
-    });
-  }
-}
-
-const asMover = (e: { id: number; x: number; y: number }): NetMover => ({ id: e.id, x: e.x, y: e.y, vx: 0, vy: 0 });
-
-/** Entities present in `to`, slid from where they were in `from` (new ones appear where they are). */
-function interpolateMovers<T extends NetMover>(from: readonly T[], to: readonly T[], alpha: number): T[] {
-  const before = new Map(from.map((e) => [e.id, e]));
-  return to.map((e) => {
-    const old = before.get(e.id);
-    if (!old || Math.hypot(old.x - e.x, old.y - e.y) > TELEPORT_DISTANCE) return e;
-    return { ...e, x: lerp(old.x, e.x, alpha), y: lerp(old.y, e.y, alpha) };
-  });
 }
 
 function toDrawable(s: NetShip, x: number, y: number): DrawableShip {

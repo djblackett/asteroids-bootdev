@@ -10,6 +10,7 @@ import { BootScene } from '../../src/scenes/BootScene';
 import { SCENE_ONLINE, SCENE_START } from '../../src/scenes/keys';
 import { OnlineScene } from '../../src/scenes/OnlineScene';
 import type { PredictionStrategyName } from '../../src/net/client/prediction';
+import type { InterpolationStrategyName } from '../../src/net/client/interpolation';
 import { FIXED_DT } from '../../src/replay/constants';
 import type { PlayerKey } from '../shared/conditions';
 import type { OverlayKind } from '../shared/commands';
@@ -52,7 +53,8 @@ let clock: (ServerClockMark & { roomCode: string | null }) | null = null;
 let truth: Truth | null = null;
 let autopilot = true;
 let prediction: PredictionStrategyName | null = null;
-let overlays: Record<OverlayKind, boolean> = { predicted: false, authoritative: false, rendered: false };
+let interpolation: InterpolationStrategyName | null = null;
+let overlays: Record<OverlayKind, boolean> = { predicted: false, authoritative: false, rendered: false, interp: false };
 let probe: Probe | null = null;
 
 const bot = createBot(seed * 7919 + Number(player.slice(1)));
@@ -60,12 +62,15 @@ const overlay = new Overlay();
 
 const send = labLink({ t: 'hello', role: 'client', player, renderer: gpuName(), browser: navigator.userAgent }, (m: ToPage) => {
   if (m.t === 'clock') clock = m;
-  else if (m.t === 'truth') truth = m;
+  else if (m.t === 'truth') {
+    truth = m;
+    probe?.addTruth(m);
+  }
   else if (m.t === 'state') {
     autopilot = m.state.bots[player];
     prediction = m.state.prediction[player];
+    interpolation = m.state.interpolation[player];
     overlays = m.state.overlays;
-    if (!overlays.authoritative) truth = null;
   }
 });
 
@@ -105,6 +110,9 @@ game.events.on(Phaser.Core.Events.PRE_STEP, () => {
     };
   }
   if (s.online && prediction && s.online.predictor.strategyName !== prediction) s.online.predictor.setStrategy(prediction);
+  if (s.online && interpolation && s.online.interpolator.strategyName !== interpolation) s.online.interpolator.setStrategy(interpolation);
+  // The probe and the `interp` overlay read every drawn entity.
+  if (s.online) s.online.interpolator.record = true;
   if (s.online && probe?.online !== s.online) {
     probe = new Probe(s.online);
     // Held here: by the time this hears of a close, the scene has already let go of the connection.
@@ -127,7 +135,7 @@ game.events.on(Phaser.Core.Events.POST_RENDER, () => {
   game.sound.mute = true;
   if (!probe || frameMs === null || document.hidden) return;
   probe.measure(frameMs, clock);
-  overlay.draw(game.canvas, overlays, probe.frame, probe.online.predictor.state?.position ?? null, truth);
+  overlay.draw(game.canvas, overlays, probe.frame, probe.online.predictor.state?.position ?? null, overlays.authoritative ? truth : null, probe.online.interpolator);
 });
 
 setInterval(() => {

@@ -2,12 +2,13 @@
  * The one command language: the terminal prompt, the console page's command box, `POST /cmd` and the scenario files all use it.
  */
 import { PREDICTION_STRATEGY_NAMES, isPredictionStrategy, type PredictionStrategyName } from '../../src/net/client/prediction';
+import { INTERPOLATION_STRATEGY_NAMES, isInterpolationStrategy, type InterpolationStrategyName } from '../../src/net/client/interpolation';
 import { INPUT_POLICIES, type InputPolicy } from '../../src/net/protocol';
 import { PLAYERS, type Direction, type Layer, type Link, type PlayerKey } from './conditions';
 
 export const VIEWS = ['split', 'server', ...PLAYERS] as const;
 export type View = (typeof VIEWS)[number];
-export const OVERLAYS = ['predicted', 'authoritative', 'rendered'] as const;
+export const OVERLAYS = ['predicted', 'authoritative', 'rendered', 'interp'] as const;
 export type OverlayKind = (typeof OVERLAYS)[number];
 
 export type Command =
@@ -21,6 +22,7 @@ export type Command =
   | { type: 'bot'; targets: PlayerKey[]; on: boolean }
   | { type: 'predict'; targets: PlayerKey[]; strategy: PredictionStrategyName }
   | { type: 'inputs'; policy: InputPolicy }
+  | { type: 'interp'; targets: PlayerKey[]; strategy: InterpolationStrategyName }
   | { type: 'tour'; action: 'list' | 'stop' }
   | { type: 'tour'; action: 'run'; name: string }
   | { type: 'mark'; text: string }
@@ -38,10 +40,11 @@ export const HELP = `Targets: all, p1..p4, or a list like p1,p3
   drop <target> <seconds>       cut the TCP connection and refuse reconnects for that long
   clear [target]                back to a clean link
   view split|server|p1..p4      what the console page shows
-  overlay predicted|authoritative|rendered|all on|off
+  overlay predicted|authoritative|rendered|interp|all on|off   (interp: how each remote thing is drawn, and the delay)
   bot <target> on|off           off: fly that client yourself (click its view first)
   predict <target> ${PREDICTION_STRATEGY_NAMES.join('|')}   how that client predicts its own ship
   inputs ${INPUT_POLICIES.join('|')}          how the server treats late commands (every room)
+  interp <target> ${INTERPOLATION_STRATEGY_NAMES.join('|')}   how that client draws everything but its own ship
   tour list | tour run <name> | tour stop
   mark <text>                   note something in the log and report (e.g. an external netem change)
   status | stats | report | help | quit`;
@@ -130,6 +133,11 @@ function parseWords(words: string[]): Command {
       const strategy = rest[1] ?? '';
       if (!isPredictionStrategy(strategy)) fail(`predict <target> ${PREDICTION_STRATEGY_NAMES.join('|')}`);
       return { type: 'predict', targets: parseTargets(rest[0]), strategy: strategy as PredictionStrategyName };
+    }
+    case 'interp': {
+      const strategy = rest[1] ?? '';
+      if (!isInterpolationStrategy(strategy)) fail(`interp <target> ${INTERPOLATION_STRATEGY_NAMES.join('|')}`);
+      return { type: 'interp', targets: parseTargets(rest[0]), strategy: strategy as InterpolationStrategyName };
     }
     case 'inputs':
       if (!(INPUT_POLICIES as readonly string[]).includes(rest[0] ?? '')) fail(`inputs ${INPUT_POLICIES.join('|')}`);

@@ -3,11 +3,26 @@
  * game code is not changed and does not know it is being watched.
  */
 import { BOOST_SPEED_MULTIPLIER, PLAYER_SPEED, SCREEN_HEIGHT, SCREEN_WIDTH } from '../../src/core/constants';
+import type { RemoteRenderInfo } from '../../src/net/client/interpolation';
 import type { OnlineFrame, OnlineGame } from '../../src/net/client/onlineGame';
 import type { Bracket } from '../../src/net/client/timeline';
 import { SERVER_TICK_RATE } from '../../src/net/protocol';
 import { FIXED_DT } from '../../src/replay/constants';
 import { JumpDetector, emptySample, type ClientSample, type Drawn } from '../shared/measure';
+import type { ToPage } from '../shared/messages';
+
+type TruthMessage = Extract<ToPage, { t: 'truth' }>;
+interface TruthAt {
+  ships: Map<number, { x: number; y: number; epoch: number }>;
+  ast: Map<number, { x: number; y: number }>;
+}
+/** Ticks of the server's truth kept, for the frames still to be drawn from them (10 s). */
+const TRUTH_TICKS = 600;
+/** Back within reach after an underrun: remote ships within this of the truth (px; interpolating 30 snapshots a second against a 60 Hz truth is itself up to ~16 px off a boosting ship), asteroids within 8 px. */
+const RECOVERED_SHIP_PX = 24;
+const RECOVERED_ASTEROID_PX = 8;
+/** A recovery not seen by then is reported as this long (ms). */
+const RECOVERY_LIMIT_MS = 5000;
 
 export interface ServerClockMark {
   tick: number;
@@ -42,6 +57,12 @@ export class Probe {
   private ticks = 0;
   /** When the current stretch of held controls began. */
   private heldSince: number | null = null;
+  /** The server's truth by tick (src/net/client/interpolation.ts is measured against it), and the round it is from. */
+  private readonly truth = new Map<number, TruthMessage>();
+  private truthRound = -1;
+  /** When the current underrun began, and when the last one ended and recovery is still awaited. */
+  private underrunSince: number | null = null;
+  private recoverySince: number | null = null;
 
   constructor(readonly online: OnlineGame) {
     const frame = online.frame.bind(online);
@@ -109,11 +130,13 @@ export class Probe {
     if (!frame || !newest || this.online.room?.phase !== 'playing') {
       this.jumps.reset();
       this.previousSampledAt = null;
+      this.underrunSince = this.recoverySince = null;
       return;
     }
     if (frame.round !== this.round) {
       this.round = frame.round;
       this.jumps.reset();
+      this.underrunSince = this.recoverySince = null;
     }
     if (server) {
       const serverTick = server.tick + ((Date.now() - server.at) * SERVER_TICK_RATE) / 1000;
@@ -133,13 +156,88 @@ export class Probe {
     }
     const moved = this.previousSampledAt === null ? frameMs : this.sampledAt - this.previousSampledAt;
     this.previousSampledAt = this.sampledAt;
-    for (const jump of this.jumps.update(this.entities(frame, ticks), moved / 1000)) {
-      const list = jump.key === `s${frame.myShip}` ? this.sample.ownJumpsPx : jump.key.startsWith('s') ? this.sample.remoteJumpsPx : this.sample.worldJumpsPx;
+    const info = this.online.interpolator.info;
+    for (const jump of this.jumps.update(this.entities(frame, ticks, info), moved / 1000)) {
+      const list =
+        jump.key === `s${frame.myShip}` ? this.sample.ownJumpsPx : jump.key.startsWith('s') ? this.sample.remoteJumpsPx : jump.key.startsWith('h') ? this.sample.shotJumpsPx : this.sample.worldJumpsPx;
       list.push(jump.excess);
+    }
+    if (info) this.measureRemote(info);
+  }
+
+  /** The server's truth for one tick, sent over the lab's own (unimpaired) channel. */
+  addTruth(m: TruthMessage): void {
+    if (m.round !== this.truthRound) {
+      this.truth.clear();
+      this.truthRound = m.round;
+    }
+    this.truth.set(m.tick, m);
+    this.truth.delete(m.tick - TRUTH_TICKS);
+  }
+
+  /** Where everything was on the server at a fractional tick: between the two ticks around it. */
+  private truthAt(tick: number): TruthAt | null {
+    const base = Math.floor(tick);
+    const a = this.truth.get(base);
+    if (!a) return null;
+    const f = tick - base;
+    const b = f > 0 ? this.truth.get(base + 1) : a;
+    if (!b) return null;
+    const ships = new Map<number, { x: number; y: number; epoch: number }>();
+    const later = new Map(b.ships.map((s) => [s[0], s]));
+    for (const [n, x, y, epoch] of a.ships) {
+      const s = later.get(n);
+      if (s && s[3] === epoch) ships.set(n, { x: x + (s[1] - x) * f, y: y + (s[2] - y) * f, epoch });
+    }
+    const ast = new Map<number, { x: number; y: number }>();
+    const laterAst = new Map(b.ast.map((r) => [r[0], r]));
+    for (const [id, x, y] of a.ast) {
+      const r = laterAst.get(id);
+      if (r) ast.set(id, { x: x + (r[1] - x) * f, y: y + (r[2] - y) * f });
+    }
+    return { ships, ast };
+  }
+
+  /** Remote entities: the delay drawn at, underruns, and the drawn positions against the server's at the drawn tick. */
+  private measureRemote(info: RemoteRenderInfo): void {
+    const s = this.sample;
+    const now = performance.now();
+    s.drawnFrames++;
+    s.renderDelayMs.push((info.delayTicks * 1000) / SERVER_TICK_RATE);
+    if (info.holding) s.holdingFrames++;
+    if (info.beyondTicks > 0) {
+      s.underrunFrames++;
+      this.underrunSince ??= now;
+    } else if (this.underrunSince !== null) {
+      s.underrunMs.push(now - this.underrunSince);
+      this.underrunSince = null;
+      this.recoverySince = now;
+    }
+    const truth = this.truthAt(info.renderTick);
+    if (!truth || !info.entities) return;
+    let recovered = info.beyondTicks === 0;
+    for (const e of info.entities) {
+      if (e.kind === 'ship') {
+        const t = truth.ships.get(e.id);
+        if (!t || t.epoch !== e.epoch) continue;
+        const error = Math.hypot(e.x - t.x, e.y - t.y);
+        s.remoteErrorPx.push(error);
+        if (error > RECOVERED_SHIP_PX) recovered = false;
+      } else if (e.kind === 'asteroid') {
+        const t = truth.ast.get(e.id);
+        if (!t) continue;
+        const error = Math.hypot(e.x - t.x, e.y - t.y);
+        s.worldErrorPx.push(error);
+        if (error > RECOVERED_ASTEROID_PX) recovered = false;
+      }
+    }
+    if (this.recoverySince !== null && (recovered || now - this.recoverySince >= RECOVERY_LIMIT_MS)) {
+      s.recoveryMs.push(Math.min(RECOVERY_LIMIT_MS, now - this.recoverySince));
+      this.recoverySince = null;
     }
   }
 
-  private entities(frame: OnlineFrame, ticks: number): Drawn[] {
+  private entities(frame: OnlineFrame, ticks: number, info: RemoteRenderInfo | null): Drawn[] {
     const now = performance.now();
     const out: Drawn[] = [];
     for (const ship of frame.world.players) {
@@ -161,6 +259,7 @@ export class Probe {
       const id = ids[i]?.id;
       if (id !== undefined && !a.dying && onScreen(a.position.x, a.position.y)) out.push({ key: `a${id}`, x: a.position.x, y: a.position.y });
     });
+    for (const e of info?.entities ?? []) if (e.kind === 'shot' && onScreen(e.x, e.y)) out.push({ key: `h${e.id}`, x: e.x, y: e.y });
     return out;
   }
 

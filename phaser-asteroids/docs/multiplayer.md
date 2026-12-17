@@ -60,7 +60,7 @@ the existing browser suites still pass.
 browser (OnlineScene)                                server (multiplayer/server.ts → GameServer → Room → GameSim)
   keys / pad / touch → PlayerInput                     60 Hz tick
   predict own ship (updatePlayer) ── in {seq, cmds} ──▶  queue per player → one command per tick → GameSim.stepAll
-  interpolate everyone else 100 ms behind ◀── snap ───  every 2nd tick (30 Hz): world + events + your ack and ship
+  interpolate everyone else ≥100 ms behind ◀── snap ──  every 2nd tick (30 Hz): world + events + your ack and ship
   draw with drawWorld                                   rooms, members, modes, rounds, results, resume, host migration
 ```
 
@@ -109,8 +109,12 @@ browser (OnlineScene)                                server (multiplayer/server.
   snapshot has come for 300 to 600 ms (it holds the controls and sends nothing). A ring and a line of text on screen say so.
   Errors up to 120 px are blended out at no more than 480 px/s; larger ones are shown at once. Your own new shots are drawn ahead by
   the ticks the server has still to apply. Details and measurements: [multiplayer-prediction.md](multiplayer-prediction.md).
-- **Interpolation**: everything else is drawn 6 ticks (100 ms) behind the estimated server time, between the two snapshots around
-  it. Sounds, haptics and kill-feed lines from server events are released at that same delayed time, so they match what you see.
+- **Interpolation**: everything else is drawn at least 6 ticks (100 ms) behind the estimated server time, between the two
+  snapshots around it. The delay lengthens, up to 250 ms, when snapshots arrive late or unevenly. When the next snapshot is late
+  anyway, each kind is carried on along its path for as long as its motion is predictable (ships 100 ms, UFOs 500 ms, the rest
+  1 s) and then held, and the correction is faded out when snapshots return. Sounds, haptics and kill-feed lines from server
+  events are released at that same delayed time, so they match what you see. Details, the original fixed-delay strategy (kept as
+  `?interpolation=fixed`) and measurements: [multiplayer-interpolation.md](multiplayer-interpolation.md).
 - **Stalls**: a link that goes silent without closing delivers everything it held when it returns. See the rate limit under
   [Security](#security).
 - **Drops**: a dropped player's seat and ship stay for the grace period (shown as AWAY). The client reconnects by itself with its

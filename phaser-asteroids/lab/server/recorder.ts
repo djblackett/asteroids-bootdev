@@ -77,6 +77,21 @@ export interface PlayerReport {
   ownJumpsPerMin: number | null;
   remoteJumpsPerMin: number | null;
   worldJumpsPerMin: number | null;
+  shotJumpsPerMin: number | null;
+  /** Remote entities (docs/multiplayer-interpolation.md): how far behind the server's clock they were drawn (ms). */
+  renderDelayP50Ms: number | null;
+  renderDelayMaxMs: number | null;
+  /** Drawn frames past the newest snapshot, and with something held beyond its extrapolation bound (%), and the longest such spell. */
+  underrunPct: number | null;
+  holdingPct: number | null;
+  underrunMaxMs: number | null;
+  /** Remote ships and asteroids against the server at the drawn tick (px). */
+  remoteErrorP95Px: number | null;
+  remoteErrorMaxPx: number | null;
+  worldErrorP95Px: number | null;
+  worldErrorMaxPx: number | null;
+  /** After an underrun, until everything was back within reach of the truth (ms; 5000 if never). */
+  recoveryMaxMs: number | null;
   jumpMaxPx: number | null;
   rttMeanMs: number | null;
   downKbps: number | null;
@@ -155,9 +170,12 @@ export class Recorder {
     const into = this.measuring(player);
     if (!into) return;
     const to = into.samples;
-    for (const key of ['frameMs', 'snapshotAgeMs', 'bufferMs', 'predictionErrorPx', 'reconcilePx', 'correctionPx', 'snapPx', 'holdMs', 'ownJumpsPx', 'remoteJumpsPx', 'worldJumpsPx', 'snapshotGapMs'] as const) {
+    for (const key of ['frameMs', 'snapshotAgeMs', 'bufferMs', 'predictionErrorPx', 'reconcilePx', 'correctionPx', 'snapPx', 'holdMs', 'ownJumpsPx', 'remoteJumpsPx', 'worldJumpsPx', 'shotJumpsPx', 'snapshotGapMs', 'renderDelayMs', 'underrunMs', 'remoteErrorPx', 'worldErrorPx', 'recoveryMs'] as const) {
       for (const v of sample[key] ?? []) to[key].push(v);
     }
+    to.drawnFrames += sample.drawnFrames ?? 0;
+    to.underrunFrames += sample.underrunFrames ?? 0;
+    to.holdingFrames += sample.holdingFrames ?? 0;
     to.snapshots += sample.snapshots;
     to.flyingFrames += sample.flyingFrames ?? 0;
     to.heldFrames += sample.heldFrames ?? 0;
@@ -203,7 +221,11 @@ export class Recorder {
         // Jumps are rated per minute of drawing, so a client that was disconnected for half the step is not flattered.
         const drawnMinutes = frameSum / 60000;
         const rate = (list: number[]): number | null => (drawnMinutes > 0 ? list.length / drawnMinutes : null);
-        const jumps = [...s.ownJumpsPx, ...s.remoteJumpsPx, ...s.worldJumpsPx];
+        const jumps = [...s.ownJumpsPx, ...s.remoteJumpsPx, ...s.worldJumpsPx, ...s.shotJumpsPx];
+        const delay = stats(s.renderDelayMs);
+        const remoteError = stats(s.remoteErrorPx);
+        const worldError = stats(s.worldErrorPx);
+        const largest = (list: number[]): number | null => (list.length ? Math.max(...list) : drawnMinutes > 0 ? 0 : null);
         const share = (list: number[], test: (v: number) => boolean): number | null => (list.length ? (100 * list.filter(test).length) / list.length : null);
         players[key] = {
           measuredFrames: s.frameMs.length,
@@ -231,6 +253,17 @@ export class Recorder {
           ownJumpsPerMin: round(rate(s.ownJumpsPx)),
           remoteJumpsPerMin: round(rate(s.remoteJumpsPx)),
           worldJumpsPerMin: round(rate(s.worldJumpsPx)),
+          shotJumpsPerMin: round(rate(s.shotJumpsPx)),
+          renderDelayP50Ms: round(delay?.p50),
+          renderDelayMaxMs: round(delay?.max),
+          underrunPct: round(s.drawnFrames ? (100 * s.underrunFrames) / s.drawnFrames : null, 2),
+          holdingPct: round(s.drawnFrames ? (100 * s.holdingFrames) / s.drawnFrames : null, 2),
+          underrunMaxMs: round(largest(s.underrunMs)),
+          remoteErrorP95Px: round(remoteError?.p95, 1),
+          remoteErrorMaxPx: round(remoteError?.max, 1),
+          worldErrorP95Px: round(worldError?.p95, 1),
+          worldErrorMaxPx: round(worldError?.max, 1),
+          recoveryMaxMs: round(largest(s.recoveryMs)),
           jumpMaxPx: round(jumps.length ? Math.max(...jumps) : drawnMinutes > 0 ? 0 : null),
           rttMeanMs: round(stats(t.rtt)?.mean),
           downKbps: round(per(t.downBytes, 8 / 1000)),
@@ -272,6 +305,17 @@ const COLUMNS: Array<[keyof PlayerReport, string]> = [
   ['ownJumpsPerMin', 'own jumps /min'],
   ['remoteJumpsPerMin', 'remote jumps /min'],
   ['worldJumpsPerMin', 'world jumps /min'],
+  ['shotJumpsPerMin', 'shot jumps /min'],
+  ['renderDelayP50Ms', 'others drawn p50 ms'],
+  ['renderDelayMaxMs', 'others drawn max ms'],
+  ['underrunPct', 'underrun %'],
+  ['underrunMaxMs', 'longest underrun ms'],
+  ['holdingPct', 'held past bound %'],
+  ['remoteErrorP95Px', 'remote err p95 px'],
+  ['remoteErrorMaxPx', 'remote err max px'],
+  ['worldErrorP95Px', 'asteroid err p95 px'],
+  ['worldErrorMaxPx', 'asteroid err max px'],
+  ['recoveryMaxMs', 'recovery max ms'],
   ['rttMeanMs', 'rtt ms'],
   ['downKbps', 'down kbit/s'],
   ['upKbps', 'up kbit/s'],

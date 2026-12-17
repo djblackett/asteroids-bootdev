@@ -8,8 +8,10 @@
  *   npm run lab:tour                     every tour
  *   npm run lab -- --compare a.json b.json
  *
- * Both modes take --prediction <strategy> (every client; default bounded) and --input-policy trim|catchup (the server; default
- * catchup). `--prediction legacy --input-policy trim` is the netcode before docs/multiplayer-prediction.md.
+ * Both modes take --prediction <strategy> (every client; default bounded), --input-policy trim|catchup (the server; default
+ * catchup) and --interpolation <strategy> (every client; default hybrid). `--prediction legacy --input-policy trim` is the
+ * netcode before docs/multiplayer-prediction.md; `--interpolation fixed`, the drawing of others before
+ * docs/multiplayer-interpolation.md.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -18,6 +20,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { isPredictionStrategy, PREDICTION_STRATEGY_NAMES } from '../../src/net/client/prediction';
+import { INTERPOLATION_STRATEGY_NAMES, isInterpolationStrategy } from '../../src/net/client/interpolation';
 import { INPUT_POLICIES, type InputPolicy } from '../../src/net/protocol';
 import { HELP } from '../shared/commands';
 import { VIEWPORT, openBrowser, type LabBrowser } from './browser';
@@ -35,11 +38,11 @@ const value = (name: string): string | undefined => {
 };
 
 /** Flags that take a value: their values are not tour names. */
-const VALUED = new Set(['--prediction', '--input-policy', '--tour', '--seed', '--mode', '--port', '--proxy-port']);
+const VALUED = new Set(['--prediction', '--input-policy', '--interpolation', '--tour', '--seed', '--mode', '--port', '--proxy-port']);
 const positional = (): string[] => args.filter((a, i) => !a.startsWith('--') && !VALUED.has(args[i - 1] ?? ''));
 
-/** Sets the prediction strategy and input policy the command line asked for, before any client joins. Returns their names. */
-function configure(stack: Stack): { prediction: string; inputPolicy: string } {
+/** Sets the prediction and interpolation strategies and input policy the command line asked for, before any client joins. Returns their names. */
+function configure(stack: Stack): { prediction: string; inputPolicy: string; interpolation: string } {
   const prediction = value('prediction');
   if (prediction) {
     if (!isPredictionStrategy(prediction)) throw new Error(`--prediction is one of ${PREDICTION_STRATEGY_NAMES.join(', ')}`);
@@ -50,7 +53,12 @@ function configure(stack: Stack): { prediction: string; inputPolicy: string } {
     if (!(INPUT_POLICIES as readonly string[]).includes(policy)) throw new Error(`--input-policy is one of ${INPUT_POLICIES.join(', ')}`);
     stack.lab.setInputPolicy(policy as InputPolicy);
   }
-  const chosen = { prediction: stack.lab.prediction.p1, inputPolicy: stack.lab.inputPolicy };
+  const interpolation = value('interpolation');
+  if (interpolation) {
+    if (!isInterpolationStrategy(interpolation)) throw new Error(`--interpolation is one of ${INTERPOLATION_STRATEGY_NAMES.join(', ')}`);
+    stack.lab.execute(`interp all ${interpolation}`);
+  }
+  const chosen = { prediction: stack.lab.prediction.p1, inputPolicy: stack.lab.inputPolicy, interpolation: stack.lab.interpolation.p1 };
   Object.assign(stack.environment, chosen);
   return chosen;
 }
@@ -107,13 +115,13 @@ async function runTours(names: string[]): Promise<void> {
     let browser: LabBrowser | null = null;
     try {
       describeEnvironment(stack, tour.seed, tour.mode);
-      const { prediction, inputPolicy } = configure(stack);
+      const { prediction, inputPolicy, interpolation } = configure(stack);
       browser = launch(stack, !flag('headed'));
       await waitForFlight(stack);
       // Let a new browser finish starting up (shaders, caches, its own housekeeping) before anything is measured.
       await sleep(WARMUP_MS);
       await stack.lab.startTour(tour);
-      console.log(`report: ${stack.writeReport(`${tour.name}-${prediction}-${inputPolicy}`)}`);
+      console.log(`report: ${stack.writeReport(`${tour.name}-${prediction}-${inputPolicy}-${interpolation}`)}`);
     } finally {
       stack.lab.dispose();
       await browser?.close();

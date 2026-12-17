@@ -51,8 +51,10 @@ A card announces every change. The sidebar keeps the conditions now in force, li
 | white squares | **rendered**: where this client drew it |
 | red circles (dashed for asteroids), with a yellow line and distance for ships | **authoritative**: where it is on the server now |
 | green circle | **predicted**: the local ship's predicted position, before the correction smoothing |
+| orange, red and purple rings; dashed blue rings; text top left | **interp**: each remote thing carried on past the newest snapshot (orange), held past its bound (red), or drawn behind on its own path (purple, `lagged` only); a smoothing correction still being faded out, sized as the correction; the strategy, the delay drawn at and wanted, the snapshot time buffered or UNDERRUN, the largest correction |
 
-A gap between rendered and authoritative is normal: remote things are drawn 100 ms in the past on purpose, plus the link's delay.
+A gap between rendered and authoritative is normal: remote things are drawn 100 ms or more in the past on purpose, plus the link's
+delay.
 
 ## Commands
 
@@ -72,10 +74,11 @@ Targets are `all`, `p1`…`p4`, or a list like `p1,p3`.
 | `drop <target> <seconds>` | reset the TCP connection and refuse reconnects for that long |
 | `clear [target]` | back to a clean link |
 | `view split\|server\|p1…p4` | change the console view |
-| `overlay predicted\|authoritative\|rendered\|all on\|off` | toggle overlays |
+| `overlay predicted\|authoritative\|rendered\|interp\|all on\|off` | toggle overlays |
 | `bot <target> on\|off` | off: click that client's view and fly it yourself |
 | `predict <target> legacy\|bounded\|neutral\|expiry\|smoothed` | that client's prediction strategy, at once ([multiplayer-prediction.md](multiplayer-prediction.md)) |
 | `inputs catchup\|trim` | the server's handling of late commands, in every room, at once |
+| `interp <target> fixed\|adaptive\|extrapolate\|velocity\|smooth\|elastic\|hybrid\|lagged` | how that client draws everything but its own ship, at once ([multiplayer-interpolation.md](multiplayer-interpolation.md)) |
 | `tour list`, `tour run <name>`, `tour stop` | scripted tours |
 | `mark <text>` | note something in the log and report |
 | `status`, `stats`, `report` | current state; a live table; write what has been measured |
@@ -138,13 +141,15 @@ commands, runs `events` at their times, and is measured separately.
 | `stalls` | stalls of 2, 5, 10 and 20 s, one direction only, and five in a row | 4 min |
 | `combat` | versus: stalls and a cut while every ship is shooting | 2 min |
 | `prediction` | one player at a time: upload-only, download-only and two-way stalls of 2 and 5 to 6 s, a bad upload, uneven delay, then everyone | 3 min |
+| `interpolation` | P1's download uneven, bad, hiccuping and stalled; others' upload hiccups and a stall (stop-and-hurry ships); everyone's download uneven. Read P1's columns | 2.5 min |
 
-`predict` and `inputs` may also be tour steps, but a tour meant for comparing strategies should leave them to the command line,
-which sets them before any client joins and names the report after them:
+`predict`, `inputs` and `interp` may also be tour steps, but a tour meant for comparing strategies should leave them to the
+command line, which sets them before any client joins and names the report after them:
 
 ```bash
-npm run lab:tour -- prediction --prediction legacy --input-policy trim     # report: <time>-prediction-legacy-trim
+npm run lab:tour -- prediction --prediction legacy --input-policy trim     # report: <time>-prediction-legacy-trim-hybrid
 npm run lab:tour -- prediction --prediction bounded --input-policy catchup
+npm run lab:tour -- interpolation --interpolation fixed                     # report: <time>-interpolation-bounded-catchup-fixed
 ```
 
 In the console page each client's label shows its strategy, and the conditions panel shows the server's policy.
@@ -180,7 +185,12 @@ small difference.
 | corrections /min, correction max | snapshots that moved the predicted ship by more than 0.5 px, not counting a hit or a respawn, and the largest. The largest is a **measurement**: what happened in that step, not a bound. The calculated worst case is in [multiplayer-prediction.md](multiplayer-prediction.md#measured-and-estimated-worst-cases) |
 | snaps, snap max | corrections drawn at once instead of blended (over 120 px with `bounded`, 60 px with `legacy`) |
 | held %, longest hold | frames in flight on which the controls did not drive the ship (prediction `starved` or `blind`), and the longest such spell |
-| own / remote / world jumps per minute | drawn movement a ship cannot make (more than top speed × 1.25 × movement time + 8 px), or an asteroid departing from its own velocity by more than 8 px. Movement time is the frame time, except for your own ship, which advances in whole 60 Hz ticks and is judged by the ticks it ran that frame. Respawns and new objects are not counted |
+| own / remote / world / shot jumps per minute | drawn movement a ship cannot make (more than top speed × 1.25 × movement time + 8 px), or an asteroid departing from its own velocity by more than 8 px. Movement time is the frame time, except for your own ship, which advances in whole 60 Hz ticks and is judged by the ticks it ran that frame. Respawns and new objects are not counted. Shots are other players' (they fly straight) |
+| others drawn p50 / max ms | how far behind the server's clock the world was drawn: the latency interpolation adds |
+| underrun %, longest underrun | frames drawn past the newest snapshot, and the longest such spell |
+| held past bound % | frames with something held still past its extrapolation bound |
+| remote / asteroid err | each remote ship and asteroid against the server's position at the tick drawn (from the lab's own truth stream, every tick); a ship in another life is skipped |
+| recovery max | after an underrun, until every remote ship is within 24 px and every asteroid within 8 px of the truth (5000 if not within 5 s) |
 | rtt | the game's own ping, so it includes message-layer delay. The game smooths it over about 10 s, so a step's first seconds still carry the previous step's value |
 | down / up kbit/s | bytes on that player's TCP connection |
 | input queue max, server starved % | the most inputs waiting at the server; ticks on which it had none (it waits under `catchup`, repeats the last under `trim`) |
@@ -219,6 +229,12 @@ Scenarios are in `lab/sim/scenarios.ts`; results go to `lab/results/<time>-sim/r
 figures it measures the **screen error**: where the ship was drawn after input *N* against where the server put it when it
 applied or discarded *N*, which is what the player was misled by. Smoothing that only hides an error makes this larger, not smaller.
 
+`npm run lab:sim` draws the others with `fixed` unless given `--interpolation <strategy>`: the bots steer by what they see, so
+prediction variants are compared with the drawing held the same.
+
+`npm run lab:interp` is the interpolation lab: it records player 1's snapshot deliveries, frame times and the server's truth, and
+replays the same trace through every strategy. See [multiplayer-interpolation.md](multiplayer-interpolation.md#how-it-was-measured).
+
 In the offline tables a figure is the mean over the seeds, with the range in brackets. The **max** columns (correction max, snap
 max, jump max, screen err max, recovery max) are different: each cell is the largest value seen in any run, then `(mean N)`, the
 mean of every run's own largest. Reading the mean of the maxima as "the largest correction" understates it.
@@ -230,8 +246,9 @@ npm run test:lab     # also part of npm test
 ```
 
 Command parsing, the shaper against a hand-turned clock, jump detection, the autopilot, every scenario file, reports, real
-clients against the real server through both proxies, and the offline lab (deterministic, and the recommended prediction ahead of
-the old one in the standard stall scenarios).
+clients against the real server through both proxies, the offline lab (deterministic, and the recommended prediction ahead of
+the old one in the standard stall scenarios), and the interpolation lab (a replay matches its live run to the bit, rendering
+cannot change a game, the baseline is clean on a healthy link).
 
 ## Layout
 

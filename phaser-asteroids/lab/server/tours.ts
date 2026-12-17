@@ -27,7 +27,7 @@ export interface Tour {
   steps: TourStep[];
 }
 
-const STEP_COMMANDS = new Set<Command['type']>(['net', 'preset', 'stall', 'drop', 'clear', 'mark', 'predict', 'inputs']);
+const STEP_COMMANDS = new Set<Command['type']>(['net', 'preset', 'stall', 'drop', 'clear', 'mark', 'predict', 'inputs', 'interp']);
 
 /** A `preset` command as the `net` commands it stands for. It replaces the targets' message-layer settings. */
 export function expandPreset(command: Extract<Command, { type: 'preset' }>, presets: Presets): Command[] {
@@ -56,7 +56,7 @@ export function loadTour(json: unknown, presets: Presets): Tour {
   const check = (line: string): void => {
     const parsed = parseCommand(line);
     if (!parsed.ok) fail(`"${line}": ${parsed.error}`);
-    else if (!STEP_COMMANDS.has(parsed.command.type)) fail(`"${line}": only network, prediction and mark commands belong in a tour`);
+    else if (!STEP_COMMANDS.has(parsed.command.type)) fail(`"${line}": only network, prediction, interpolation and mark commands belong in a tour`);
     else if (parsed.command.type === 'preset') expandPreset(parsed.command, presets);
   };
   for (const step of t.steps as TourStep[]) {

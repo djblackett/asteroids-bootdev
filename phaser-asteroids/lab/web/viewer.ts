@@ -74,7 +74,7 @@ function labels(): void {
       continue;
     }
     const lines = state ? describePlayer(state.conditions[cell]) : [];
-    const prediction = state ? ` [${state.prediction[cell]}]` : '';
+    const prediction = state ? ` [${state.prediction[cell]} / ${state.interpolation[cell]}]` : '';
     c.label.textContent = `${cell.toUpperCase()} ${PLAYER_NAMES[cell]}${prediction}${state && !state.bots[cell] ? ' (manual)' : ''}${lines.length ? ` · ${lines.join(' · ')}` : ''}`;
     c.box.classList.toggle('impaired', lines.length > 0);
   }
@@ -87,7 +87,7 @@ function renderState(next: LabState): void {
   const conditions = summarize(next.conditions);
   $('conditions').replaceChildren(
     ...(conditions.length ? conditions.map((g) => el('div', `${g.who}: ${g.lines.join('; ')}`)) : [el('div', 'Clean loopback: nothing added.', 'clean')]),
-    el('div', `Server late commands: ${next.inputPolicy}. Prediction: ${PLAYERS.map((p) => `${p.toUpperCase()} ${next.prediction[p]}`).join(', ')}.`),
+    el('div', `Server late commands: ${next.inputPolicy}. Prediction: ${PLAYERS.map((p) => `${p.toUpperCase()} ${next.prediction[p]}`).join(', ')}. Interpolation: ${PLAYERS.map((p) => `${p.toUpperCase()} ${next.interpolation[p]}`).join(', ')}.`),
   );
   for (const box of $('overlays').querySelectorAll('input')) box.checked = next.overlays[box.value as keyof LabState['overlays']];
   const select = $<HTMLSelectElement>('tour');
