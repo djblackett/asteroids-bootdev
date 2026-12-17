@@ -1,0 +1,15 @@
+{
+  "name": "floor",
+  "title": "Noise floor: a clean network, six times over",
+  "description": "Nothing impaired. What the lab itself adds, in this lab or the packet lab, before any condition is compared with it.",
+  "seed": 400,
+  "settleSeconds": 3,
+  "steps": [
+    { "title": "Clean 1", "seconds": 20, "set": [] },
+    { "title": "Clean 2", "seconds": 20, "set": [] },
+    { "title": "Clean 3", "seconds": 20, "set": [] },
+    { "title": "Clean 4", "seconds": 20, "set": [] },
+    { "title": "Clean 5", "seconds": 20, "set": [] },
+    { "title": "Clean 6", "seconds": 20, "set": [] }
+  ]
+}

@@ -56,12 +56,31 @@ let prediction: PredictionStrategyName | null = null;
 let interpolation: InterpolationStrategyName | null = null;
 let overlays: Record<OverlayKind, boolean> = { predicted: false, authoritative: false, rendered: false, interp: false };
 let probe: Probe | null = null;
+/** Arrival gaps of the lab's clock messages: a browser stall shows here whatever the game's link does. */
+let lastClockAt: number | null = null;
+const controlGaps: number[] = [];
+/** Hidden time not yet reported. A hidden page draws nothing and sends no samples, so it says afterwards how long it was away. */
+let hiddenSince: number | null = document.hidden ? performance.now() : null;
+let hiddenMs = 0;
+document.addEventListener('visibilitychange', () => {
+  const now = performance.now();
+  if (document.hidden) hiddenSince ??= now;
+  else if (hiddenSince !== null) {
+    hiddenMs += now - hiddenSince;
+    hiddenSince = null;
+  }
+});
 
 const bot = createBot(seed * 7919 + Number(player.slice(1)));
 const overlay = new Overlay();
 
 const send = labLink({ t: 'hello', role: 'client', player, renderer: gpuName(), browser: navigator.userAgent }, (m: ToPage) => {
-  if (m.t === 'clock') clock = m;
+  if (m.t === 'clock') {
+    clock = m;
+    const now = performance.now();
+    if (lastClockAt !== null && !document.hidden) controlGaps.push(now - lastClockAt);
+    lastClockAt = now;
+  }
   else if (m.t === 'truth') {
     truth = m;
     probe?.addTruth(m);
@@ -139,7 +158,10 @@ game.events.on(Phaser.Core.Events.POST_RENDER, () => {
 });
 
 setInterval(() => {
-  if (probe && !document.hidden) send({ t: 'sample', player, sample: probe.take() });
+  if (probe && !document.hidden) {
+    send({ t: 'sample', player, sample: { ...probe.take(), controlGapMs: controlGaps.splice(0), hiddenMs: Math.round(hiddenMs) } });
+    hiddenMs = 0;
+  }
 }, 500);
 
 /** Does what a person would: connect, create or join the lab's room, and (the host) start once everyone is in. */

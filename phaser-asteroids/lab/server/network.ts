@@ -1,15 +1,19 @@
 /** The impaired network: one proxy chain per player, and the conditions that drive them. */
 import { seededRng } from '../../src/core/rng';
-import { DIRECTIONS, LAYERS, PLAYERS, cleanConditions, cleanPlayer, type Conditions, type Direction, type Layer, type PlayerKey } from '../shared/conditions';
+import { DIRECTIONS, PLAYERS, SHAPED_LAYERS, cleanConditions, cleanPlayer, type Conditions, type Direction, type PlayerKey, type ShapedLayer } from '../shared/conditions';
 import type { Command } from '../shared/commands';
+import { netemSettings, type PacketControl } from './packet';
 import { startMessageProxy, startStreamProxy, type MessageProxy, type StreamProxy } from './proxies';
 import { Shaper, realClock, type Clock } from './shaper';
 
 /** Presets are expanded into `net` commands before they get here. */
-export type NetCommand = Extract<Command, { type: 'net' | 'stall' | 'drop' | 'clear' }>;
+export type NetCommand = Extract<Command, { type: 'net' | 'stall' | 'blackout' | 'drop' | 'clear' }>;
+
+/** What a packet-layer command says when the lab is not running in the packet lab. */
+export const NO_PACKET_LAYER = 'the packet layer needs the packet lab (npm run lab:packet, docs/multiplayer-packet-lab.md)';
 
 interface Chain {
-  shapers: Record<Layer, Record<Direction, Shaper>>;
+  shapers: Record<ShapedLayer, Record<Direction, Shaper>>;
   stream: StreamProxy;
   message: MessageProxy;
 }
@@ -22,12 +26,21 @@ export interface NetworkOptions {
   seed?: number;
   clock?: Clock;
   onChange?: () => void;
+  /** The players' ports listen here (default the loopback address), or each on its own address (the packet lab's links). */
+  host?: string;
+  hosts?: readonly string[];
+  /** The address browsers use to reach those ports (default the loopback address). */
+  publicHost?: string;
+  /** Real packet-level impairment on each player's own link (the packet lab). */
+  packet?: PacketControl;
 }
 
 export class Network {
   conditions: Conditions = cleanConditions();
   private readonly chains = new Map<PlayerKey, Chain>();
   private readonly timers = new Map<string, unknown>();
+  /** The netem settings last sent for each player and direction, so only changes go to the helper. */
+  private readonly applied = new Map<string, string>();
   private readonly clock: Clock;
   private seed: number;
 
@@ -41,14 +54,19 @@ export class Network {
     for (const [index, player] of PLAYERS.entries()) {
       const shapers = network.makeShapers(player, index);
       const message = await startMessageProxy(options.upstream, shapers.message);
-      const stream = await startStreamProxy(options.basePort ? options.basePort + index : 0, message.port, shapers.stream);
+      const stream = await startStreamProxy(options.basePort ? options.basePort + index : 0, message.port, shapers.stream, options.hosts?.[index] ?? options.host);
       network.chains.set(player, { shapers, stream, message });
     }
     return network;
   }
 
+  /** Whether packet-layer commands can be carried out here. */
+  get packetLayer(): boolean {
+    return !!this.options.packet;
+  }
+
   private makeShapers(player: PlayerKey, index: number): Chain['shapers'] {
-    const make = (layer: Layer, dir: Direction, salt: number): Shaper => {
+    const make = (layer: ShapedLayer, dir: Direction, salt: number): Shaper => {
       // Each shaper draws from its own seeded stream, so loss and jitter repeat from run to run.
       let rng = seededRng(this.seed * 1000 + index * 10 + salt);
       let seeded = this.seed;
@@ -75,13 +93,26 @@ export class Network {
   }
 
   url(player: PlayerKey): string {
-    return `ws://127.0.0.1:${this.chain(player).stream.port}/mp`;
+    return `ws://${this.options.publicHost ?? '127.0.0.1'}:${this.chain(player).stream.port}/mp`;
   }
 
   apply(command: NetCommand): void {
+    if (((command.type === 'net' && command.layer === 'packet') || command.type === 'blackout') && !this.options.packet) throw new Error(NO_PACKET_LAYER);
     switch (command.type) {
       case 'net':
         for (const p of command.targets) for (const dir of command.dirs) Object.assign(this.conditions[p][command.layer][dir], command.patch);
+        break;
+      case 'blackout':
+        for (const p of command.targets) {
+          for (const dir of command.dirs) {
+            this.conditions[p].blackout[dir] = true;
+            this.later(`blackout:${p}:${dir}`, command.seconds, () => {
+              this.conditions[p].blackout[dir] = false;
+              this.syncPacket([p]);
+              this.changed([p]);
+            });
+          }
+        }
         break;
       case 'stall':
         for (const p of command.targets) {
@@ -108,13 +139,29 @@ export class Network {
         break;
       case 'clear':
         for (const p of command.targets) {
-          for (const key of [`stall:${p}:up`, `stall:${p}:down`, `cut:${p}`]) this.cancel(key);
+          for (const key of [`stall:${p}:up`, `stall:${p}:down`, `blackout:${p}:up`, `blackout:${p}:down`, `cut:${p}`]) this.cancel(key);
           if (this.conditions[p].cut) this.chain(p).stream.restore();
           this.conditions[p] = cleanPlayer();
         }
         break;
     }
+    this.syncPacket(command.targets);
     this.changed(command.targets);
+  }
+
+  /** Sends the packet layer's settings to the kernel where they changed. */
+  private syncPacket(players: readonly PlayerKey[]): void {
+    const packet = this.options.packet;
+    if (!packet) return;
+    for (const p of players) {
+      for (const dir of DIRECTIONS) {
+        const settings = netemSettings(this.conditions[p].packet[dir], this.conditions[p].blackout[dir]);
+        const key = `${p}:${dir}`;
+        if (this.applied.get(key) === settings.join(' ')) continue;
+        this.applied.set(key, settings.join(' '));
+        packet.impair(p, dir, settings);
+      }
+    }
   }
 
   private later(key: string, seconds: number, fn: () => void): void {
@@ -131,7 +178,7 @@ export class Network {
   private changed(players: readonly PlayerKey[]): void {
     for (const p of players) {
       const chain = this.chains.get(p);
-      if (chain) for (const layer of LAYERS) for (const dir of DIRECTIONS) chain.shapers[layer][dir].poke();
+      if (chain) for (const layer of SHAPED_LAYERS) for (const dir of DIRECTIONS) chain.shapers[layer][dir].poke();
     }
     this.options.onChange?.();
   }

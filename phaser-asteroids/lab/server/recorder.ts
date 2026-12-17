@@ -1,18 +1,56 @@
 /** Collects what was measured while each set of conditions was in force, and writes the report. */
 import { PLAYERS, type PlayerKey } from '../shared/conditions';
 import { emptySample, stats, type ClientSample } from '../shared/measure';
+import type { LinkDelta } from './packet';
 
 /** A frame longer than this missed at least one 60 Hz refresh by a clear margin. */
 export const LONG_FRAME_MS = 25;
 /** A step is flagged when the lab's own process froze this long, or the server ran this slowly: its numbers describe the host. */
 export const HOST_STALL_MS = 100;
 export const MIN_TICK_HZ = 58;
+/** The lab sends each page a clock message every 3 server ticks (50 ms), over a channel no impairment touches. */
+export const CLOCK_EVERY_TICKS = 3;
+export const CLOCK_INTERVAL_MS = (CLOCK_EVERY_TICKS * 1000) / 60;
+/**
+ * A clock message this much later than its interval means the page, or something on the way to it (the browser, Windows, the
+ * packet lab's relay), paused. Shorter than `HOST_STALL_MS`: pauses of about 90 ms were seen to give every client snapshot gaps
+ * of 130 ms and underruns of 170 ms on a clean link.
+ */
+export const CLIENT_PAUSE_MS = 60;
+/** A page that drew under this share of a step's frames (at 60 Hz) was not drawing: hidden, minimized or frozen. */
+export const IDLE_FRACTION = 0.25;
+/**
+ * A browser pause (seen as a late lab clock) is left out of the figures rather than spoiling the whole step: the half-second sample
+ * it arrived in, the one before (which may hold the pause's own frames) and the ones after it until this many have gone.
+ */
+export const CENSOR_AFTER_SAMPLES = 2;
+/** A step is DISTURBED when more than this share of a page's samples had to be left out. */
+export const CENSOR_LIMIT = 0.25;
 
 export interface HostReport {
   serverTickHz: number | null;
   worstStallMs: number;
   /** How many half-second intervals contained a stall of `HOST_STALL_MS` or more. */
   stalls: number;
+  /**
+   * The browser's side: the longest a page's lab clock arrived late (beyond its `CLOCK_INTERVAL_MS`), and how many such delays
+   * reached `CLIENT_PAUSE_MS`. The lab's channel is never impaired, so these are the browser, or something between the lab and it,
+   * pausing, not the network. In the packet lab the lab process runs in WSL and cannot see a pause on the Windows side: this is
+   * how one shows.
+   */
+  clientWorstStallMs: number;
+  clientStalls: number;
+  /**
+   * The longest any page said it was hidden, and the players whose page drew under a quarter of the frames the step should have
+   * had at 60 Hz (a page still hidden when the step ended cannot say so). Either means the step measured an idle window.
+   */
+  clientHiddenMs: number;
+  clientIdle: PlayerKey[];
+  /**
+   * The largest share of any page's samples left out because the browser paused or was hidden around them (see
+   * `CENSOR_AFTER_SAMPLES`). Within `CENSOR_LIMIT` the rest of the step stands; beyond it the step is DISTURBED.
+   */
+  clientCensoredPct: number;
   disturbed: boolean;
 }
 
@@ -26,7 +64,44 @@ interface PlayerTotals {
   starvedTicks: number;
   ticks: number;
   events: string[];
+  /** The packet lab's kernel counters (empty elsewhere). */
+  link: LinkTotals;
+  /** The latest sample, held until the next shows the browser did not pause around it. */
+  pending: ClientSample | null;
+  censorLeft: number;
+  censoredSamples: number;
+  seenSamples: number;
 }
+
+interface LinkTotals {
+  readings: number;
+  upPackets: number;
+  upDrops: number;
+  downPackets: number;
+  downDrops: number;
+  upSegments: number;
+  upRetrans: number;
+  downSegments: number;
+  downRetrans: number;
+  rttMs: number[];
+  rtoMaxMs: number;
+  backoffReadings: number;
+}
+
+const linkTotals = (): LinkTotals => ({
+  readings: 0,
+  upPackets: 0,
+  upDrops: 0,
+  downPackets: 0,
+  downDrops: 0,
+  upSegments: 0,
+  upRetrans: 0,
+  downSegments: 0,
+  downRetrans: 0,
+  rttMs: [],
+  rtoMaxMs: 0,
+  backoffReadings: 0,
+});
 
 interface Segment {
   title: string;
@@ -48,7 +123,30 @@ const totals = (): PlayerTotals => ({
   starvedTicks: 0,
   ticks: 0,
   events: [],
+  link: linkTotals(),
+  pending: null,
+  censorLeft: 0,
+  censoredSamples: 0,
+  seenSamples: 0,
 });
+
+/** Adds one half-second sample of a page's measurements to a step. (Its lab clock gaps and hidden time are added on arrival.) */
+function commit(into: PlayerTotals, sample: ClientSample): void {
+  const to = into.samples;
+  for (const key of ['frameMs', 'snapshotAgeMs', 'bufferMs', 'predictionErrorPx', 'reconcilePx', 'correctionPx', 'snapPx', 'holdMs', 'ownJumpsPx', 'remoteJumpsPx', 'worldJumpsPx', 'shotJumpsPx', 'snapshotGapMs', 'renderDelayMs', 'underrunMs', 'remoteErrorPx', 'worldErrorPx', 'recoveryMs'] as const) {
+    for (const v of sample[key] ?? []) to[key].push(v);
+  }
+  to.drawnFrames += sample.drawnFrames ?? 0;
+  to.underrunFrames += sample.underrunFrames ?? 0;
+  to.holdingFrames += sample.holdingFrames ?? 0;
+  to.snapshots += sample.snapshots;
+  to.flyingFrames += sample.flyingFrames ?? 0;
+  to.heldFrames += sample.heldFrames ?? 0;
+  // The longest still going at any sample: a floor for events that outlast the step (or whose end was left out).
+  to.underrunOpenMs = Math.max(to.underrunOpenMs, sample.underrunOpenMs ?? 0);
+  to.holdOpenMs = Math.max(to.holdOpenMs, sample.holdOpenMs ?? 0);
+  if (sample.rttMs !== null) into.rtt.push(sample.rttMs);
+}
 
 export interface PlayerReport {
   measuredFrames: number;
@@ -94,6 +192,24 @@ export interface PlayerReport {
   recoveryMaxMs: number | null;
   jumpMaxPx: number | null;
   rttMeanMs: number | null;
+  rttP95Ms: number | null;
+  /** Observed at the application: time between snapshot arrivals at the client. */
+  snapshotGapP99Ms: number | null;
+  snapshotGapMaxMs: number | null;
+  /**
+   * Observed in the kernel (packet lab only; null elsewhere). Packet loss is netem's drops against what it handled; TCP
+   * retransmissions are segments sent again against data segments sent, by the client end (up) and the server end (down); TCP rtt
+   * is the server end's smoothed round trip, read every two seconds; rto max is the largest retransmission timeout seen.
+   */
+  linkUpLossPct: number | null;
+  linkDownLossPct: number | null;
+  tcpRetransUpPct: number | null;
+  tcpRetransDownPct: number | null;
+  tcpRttP50Ms: number | null;
+  tcpRttMaxMs: number | null;
+  tcpRtoMaxMs: number | null;
+  /** Readings that found a connection in retransmission backoff. */
+  tcpBackoffReadings: number | null;
   downKbps: number | null;
   upKbps: number | null;
   messagesDropped: number;
@@ -142,7 +258,14 @@ export class Recorder {
 
   end(): void {
     const current = this.segments[this.segments.length - 1];
-    if (current && current.endedAt === null) current.endedAt = this.now();
+    if (current && current.endedAt === null) {
+      current.endedAt = this.now();
+      for (const key of PLAYERS) {
+        const t = current.players[key];
+        if (t.pending) commit(t, t.pending);
+        t.pending = null;
+      }
+    }
   }
 
   reset(): void {
@@ -169,17 +292,44 @@ export class Recorder {
   addSample(player: PlayerKey, sample: ClientSample): void {
     const into = this.measuring(player);
     if (!into) return;
-    const to = into.samples;
-    for (const key of ['frameMs', 'snapshotAgeMs', 'bufferMs', 'predictionErrorPx', 'reconcilePx', 'correctionPx', 'snapPx', 'holdMs', 'ownJumpsPx', 'remoteJumpsPx', 'worldJumpsPx', 'shotJumpsPx', 'snapshotGapMs', 'renderDelayMs', 'underrunMs', 'remoteErrorPx', 'worldErrorPx', 'recoveryMs'] as const) {
-      for (const v of sample[key] ?? []) to[key].push(v);
+    into.seenSamples++;
+    // What a pause says about the browser is always kept; what was measured around it is not.
+    for (const v of sample.controlGapMs ?? []) into.samples.controlGapMs.push(v);
+    into.samples.hiddenMs += sample.hiddenMs ?? 0;
+    const paused = (sample.controlGapMs ?? []).some((gap) => gap - CLOCK_INTERVAL_MS >= CLIENT_PAUSE_MS) || (sample.hiddenMs ?? 0) > 0;
+    if (paused) {
+      if (into.pending) into.censoredSamples++;
+      into.pending = null;
+      into.censorLeft = CENSOR_AFTER_SAMPLES;
+      into.censoredSamples++;
+      return;
     }
-    to.drawnFrames += sample.drawnFrames ?? 0;
-    to.underrunFrames += sample.underrunFrames ?? 0;
-    to.holdingFrames += sample.holdingFrames ?? 0;
-    to.snapshots += sample.snapshots;
-    to.flyingFrames += sample.flyingFrames ?? 0;
-    to.heldFrames += sample.heldFrames ?? 0;
-    if (sample.rttMs !== null) into.rtt.push(sample.rttMs);
+    if (into.censorLeft > 0) {
+      into.censorLeft--;
+      into.censoredSamples++;
+      return;
+    }
+    if (into.pending) commit(into, into.pending);
+    into.pending = sample;
+  }
+
+  /** The packet lab's counters over one interval. */
+  addLink(player: PlayerKey, d: LinkDelta): void {
+    const into = this.measuring(player);
+    if (!into) return;
+    const l = into.link;
+    l.readings++;
+    l.upPackets += d.upPackets;
+    l.upDrops += d.upDrops;
+    l.downPackets += d.downPackets;
+    l.downDrops += d.downDrops;
+    l.upSegments += d.upSegments;
+    l.upRetrans += d.upRetrans;
+    l.downSegments += d.downSegments;
+    l.downRetrans += d.downRetrans;
+    if (d.rttMs !== null) l.rttMs.push(d.rttMs);
+    l.rtoMaxMs = Math.max(l.rtoMaxMs, d.rtoMs ?? 0);
+    if (d.backoff) l.backoffReadings++;
   }
 
   addTraffic(player: PlayerKey, upBytes: number, downBytes: number, dropped: number): void {
@@ -205,6 +355,14 @@ export class Recorder {
   }
 
   report(name: string, environment: Record<string, string>, createdAt = new Date().toISOString()): Report {
+    // A report written mid-step counts each page's latest sample too.
+    for (const segment of this.segments) {
+      for (const key of PLAYERS) {
+        const t = segment.players[key];
+        if (t.pending) commit(t, t.pending);
+        t.pending = null;
+      }
+    }
     const steps = this.segments.map((segment): StepReport => {
       const end = segment.endedAt ?? this.now();
       const measuredSeconds = Math.max(0, (end - segment.startedAt - segment.settleMs) / 1000);
@@ -249,7 +407,7 @@ export class Recorder {
           snaps: s.snapPx.length,
           snapMaxPx: round(s.snapPx.length ? Math.max(...s.snapPx) : drawnMinutes > 0 ? 0 : null),
           heldPct: round(s.flyingFrames ? (100 * s.heldFrames) / s.flyingFrames : null),
-          holdMaxMs: s.holdMs.length ? Math.round(Math.max(...s.holdMs)) : drawnMinutes > 0 ? 0 : null,
+          holdMaxMs: s.holdMs.length || s.holdOpenMs > 0 ? Math.round(Math.max(s.holdOpenMs, ...s.holdMs)) : drawnMinutes > 0 ? 0 : null,
           ownJumpsPerMin: round(rate(s.ownJumpsPx)),
           remoteJumpsPerMin: round(rate(s.remoteJumpsPx)),
           worldJumpsPerMin: round(rate(s.worldJumpsPx)),
@@ -258,7 +416,7 @@ export class Recorder {
           renderDelayMaxMs: round(delay?.max),
           underrunPct: round(s.drawnFrames ? (100 * s.underrunFrames) / s.drawnFrames : null, 2),
           holdingPct: round(s.drawnFrames ? (100 * s.holdingFrames) / s.drawnFrames : null, 2),
-          underrunMaxMs: round(largest(s.underrunMs)),
+          underrunMaxMs: round(largest(s.underrunOpenMs > 0 ? [...s.underrunMs, s.underrunOpenMs] : s.underrunMs)),
           remoteErrorP95Px: round(remoteError?.p95, 1),
           remoteErrorMaxPx: round(remoteError?.max, 1),
           worldErrorP95Px: round(worldError?.p95, 1),
@@ -266,6 +424,10 @@ export class Recorder {
           recoveryMaxMs: round(largest(s.recoveryMs)),
           jumpMaxPx: round(jumps.length ? Math.max(...jumps) : drawnMinutes > 0 ? 0 : null),
           rttMeanMs: round(stats(t.rtt)?.mean),
+          rttP95Ms: round(stats(t.rtt)?.p95),
+          snapshotGapP99Ms: round(stats(s.snapshotGapMs)?.p99),
+          snapshotGapMaxMs: round(stats(s.snapshotGapMs)?.max),
+          ...linkReport(t.link),
           downKbps: round(per(t.downBytes, 8 / 1000)),
           upKbps: round(per(t.upBytes, 8 / 1000)),
           messagesDropped: t.dropped,
@@ -277,17 +439,64 @@ export class Recorder {
       }
       const h = segment.host;
       const serverTickHz = round(h.seconds > 0 ? h.ticks / h.seconds : null);
+      const late = PLAYERS.flatMap((key) => segment.players[key].samples.controlGapMs.map((gap) => gap - CLOCK_INTERVAL_MS));
+      const clientWorstStallMs = Math.max(0, Math.round(late.length ? Math.max(...late) : 0));
+      const clientStalls = late.filter((ms) => ms >= CLIENT_PAUSE_MS).length;
+      const clientHiddenMs = Math.round(Math.max(...PLAYERS.map((key) => segment.players[key].samples.hiddenMs)));
+      const clientIdle = PLAYERS.filter((key) => segment.players[key].samples.frameMs.length < measuredSeconds * 60 * IDLE_FRACTION);
+      const clientCensoredPct = round(Math.max(...PLAYERS.map((key) => {
+        const t = segment.players[key];
+        return t.seenSamples ? (100 * t.censoredSamples) / t.seenSamples : 0;
+      })), 1)!;
       const host: HostReport = {
         serverTickHz,
         worstStallMs: Math.round(h.worstStallMs),
         stalls: h.stalls,
-        disturbed: h.stalls > 0 || (serverTickHz !== null && serverTickHz < MIN_TICK_HZ),
+        clientWorstStallMs,
+        clientStalls,
+        clientHiddenMs,
+        clientIdle,
+        clientCensoredPct,
+        disturbed: h.stalls > 0 || clientCensoredPct > CENSOR_LIMIT * 100 || clientIdle.length > 0 || (serverTickHz !== null && serverTickHz < MIN_TICK_HZ),
       };
       return { host, title: segment.title, conditions: segment.conditions, seconds: round((end - segment.startedAt) / 1000)!, measuredSeconds: round(measuredSeconds)!, players };
     });
     return { name, createdAt, environment, steps };
   }
 }
+
+function linkReport(l: LinkTotals): Pick<PlayerReport, 'linkUpLossPct' | 'linkDownLossPct' | 'tcpRetransUpPct' | 'tcpRetransDownPct' | 'tcpRttP50Ms' | 'tcpRttMaxMs' | 'tcpRtoMaxMs' | 'tcpBackoffReadings'> {
+  const pct = (part: number, whole: number): number | null => (l.readings && whole > 0 ? round((100 * part) / whole, 2) : l.readings ? 0 : null);
+  const rtt = stats(l.rttMs);
+  return {
+    linkUpLossPct: pct(l.upDrops, l.upPackets + l.upDrops),
+    linkDownLossPct: pct(l.downDrops, l.downPackets + l.downDrops),
+    tcpRetransUpPct: pct(l.upRetrans, l.upSegments),
+    tcpRetransDownPct: pct(l.downRetrans, l.downSegments),
+    tcpRttP50Ms: round(rtt?.p50),
+    tcpRttMaxMs: round(rtt?.max),
+    tcpRtoMaxMs: l.readings ? l.rtoMaxMs : null,
+    tcpBackoffReadings: l.readings ? l.backoffReadings : null,
+  };
+}
+
+/** What the impairment actually did, at the application and (in the packet lab) in the kernel: the observed side of a step. */
+const OBSERVED: Array<[keyof PlayerReport, string]> = [
+  ['rttMeanMs', 'game rtt ms'],
+  ['rttP95Ms', 'game rtt p95 ms'],
+  ['snapshotGapP95Ms', 'snap gap p95 ms'],
+  ['snapshotGapP99Ms', 'snap gap p99 ms'],
+  ['snapshotGapMaxMs', 'snap gap max ms'],
+  ['messagesDropped', 'messages lost'],
+  ['linkUpLossPct', 'pkt loss ↑ %'],
+  ['linkDownLossPct', 'pkt loss ↓ %'],
+  ['tcpRetransUpPct', 'tcp retrans ↑ %'],
+  ['tcpRetransDownPct', 'tcp retrans ↓ %'],
+  ['tcpRttP50Ms', 'tcp rtt p50 ms'],
+  ['tcpRttMaxMs', 'tcp rtt max ms'],
+  ['tcpRtoMaxMs', 'tcp rto max ms'],
+  ['tcpBackoffReadings', 'readings in backoff'],
+];
 
 const COLUMNS: Array<[keyof PlayerReport, string]> = [
   ['fps', 'fps'],
@@ -330,14 +539,21 @@ export function reportMarkdown(report: Report): string {
   for (const [k, v] of Object.entries(report.environment)) lines.push(`- ${k}: ${v}`);
   const disturbed = report.steps.filter((s) => s.host.disturbed).length;
   if (disturbed) {
-    lines.push('', `**${disturbed} of ${report.steps.length} steps are marked DISTURBED: the machine running the lab stalled, so those numbers describe the machine as much as the netcode. Close other heavy programs and run again before using them as a baseline.**`);
+    lines.push('', `**${disturbed} of ${report.steps.length} steps are marked DISTURBED: the machine running the lab, or the browser, stalled or was hidden, so those numbers describe the machine as much as the netcode. Close other heavy programs and run again before using them as a baseline.**`);
   }
   for (const step of report.steps) {
     const h = step.host;
     lines.push('', `## ${step.title}${h.disturbed ? ' (DISTURBED)' : ''}`, '', `Conditions: ${step.conditions}. ${step.measuredSeconds} s measured of ${step.seconds} s.`);
-    lines.push(`Host: server ${cell(h.serverTickHz)} Hz, worst stall ${h.worstStallMs} ms, ${h.stalls} stalls of ${HOST_STALL_MS} ms or more.`, '');
+    const away = [
+      h.clientCensoredPct ? ` ${h.clientCensoredPct}% of the browser's samples left out around its pauses.` : '',
+      h.clientHiddenMs ? ` The lab window was hidden for ${(h.clientHiddenMs / 1000).toFixed(1)} s.` : '',
+      h.clientIdle?.length ? ` ${h.clientIdle.map((p) => p.toUpperCase()).join(', ')} drew almost nothing (hidden or frozen).` : '',
+    ].join('');
+    lines.push(`Host: server ${cell(h.serverTickHz)} Hz, worst stall ${h.worstStallMs} ms, ${h.stalls} stalls of ${HOST_STALL_MS} ms or more. Browser: worst stall ${h.clientWorstStallMs ?? '-'} ms, ${h.clientStalls ?? '-'} stalls of ${CLIENT_PAUSE_MS} ms or more.${away}`, '');
     lines.push(`| player | ${COLUMNS.map((c) => c[1]).join(' | ')} |`, `|---|${COLUMNS.map(() => '---:').join('|')}|`);
     for (const key of PLAYERS) lines.push(`| ${key} | ${COLUMNS.map((c) => cell(step.players[key][c[0]])).join(' | ')} |`);
+    lines.push('', 'Observed:', '', `| player | ${OBSERVED.map((c) => c[1]).join(' | ')} |`, `|---|${OBSERVED.map(() => '---:').join('|')}|`);
+    for (const key of PLAYERS) lines.push(`| ${key} | ${OBSERVED.map((c) => cell(step.players[key][c[0]])).join(' | ')} |`);
     const events = PLAYERS.flatMap((key) => step.players[key].events.map((e) => `- ${key} ${e}`));
     if (events.length) lines.push('', ...events);
   }

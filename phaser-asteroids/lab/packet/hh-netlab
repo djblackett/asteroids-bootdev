@@ -1,0 +1,397 @@
+#!/bin/bash
+# hh-netlab: the network lab's privileged helper (docs/multiplayer-packet-lab.md).
+#
+# Installed root-owned as /usr/local/sbin/hh-netlab by lab/packet/install.sh, and the only command the lab may run through sudo.
+# It manages exactly one network namespace (hhlab), the veth pairs it creates for it (hhl-c0, hhl-p1 ... hhl-p4) and one IFB
+# device per player and direction, and nothing else: no forwarding, no NAT, no firewall rules, no other interface. Every argument
+# is checked against a fixed list.
+#
+#   hh-netlab up                         create (or repair) the namespace and its links; every link clean, offloads off
+#   hh-netlab down                       stop what runs in the namespace, delete it and its links (safe to repeat)
+#   hh-netlab impair <p1..p4|all> <up|down|both> [delay=MS] [jitter=MS] [dist=uniform|normal|pareto|paretonormal]
+#                    [loss=PCT] [burst=N] [rate=KBIT] [limit=PACKETS] [reorder=keep|allow]
+#   hh-netlab clear [p1..p4|all]         remove impairment
+#   hh-netlab offload <on|off>           segmentation and receive offloads on every lab link (off is the default)
+#   hh-netlab status                     topology, addresses, qdiscs, offloads, processes in the namespace
+#   hh-netlab stats                      counters for the lab (qdiscs, links, TCP sockets on lab addresses)
+#   hh-netlab capture <link> <seconds>   packet sizes on one lab interface (p1h, p1n, ... c0n): sizes only, no contents
+#   hh-netlab exec -- <command...>       run a command inside the namespace as the user who called sudo (never as root)
+#
+# Impairment is applied where a packet arrives, not where it leaves: each player link's receiving end redirects its ingress to an
+# IFB device (hhl-pNu inside the namespace for "up", client to server; hhl-pNd outside for "down", server to client), and netem
+# runs there. By then the sender's software segmentation has cut every GSO super-packet into wire-sized packets (TSO/GSO are off
+# on the veths, GRO off on the receivers), whatever the transport. netem on the sender's own egress would see TCP's GSO skbs,
+# which Linux builds whatever the device's offload settings, and drop up to 45 wire packets as one.
+set -euo pipefail
+umask 022
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+
+readonly NS=hhlab
+readonly LINKS=(c0 p1 p2 p3 p4)
+readonly PLAYERS=(p1 p2 p3 p4)
+readonly NET=10.231
+readonly LOCK=/run/hh-netlab.lock
+readonly CAPTURE=/usr/local/libexec/hh-netlab/capture.py
+# Offloads that make the kernel hand a qdisc (or a capture) something other than a wire-sized packet. Some are fixed on veth;
+# those are reported, not forced.
+readonly OFFLOADS=(tso gso gro tx-udp-segmentation rx-gro-list rx-udp-gro-forwarding)
+# (The IFBs only ever receive packets already cut to size; their offloads are switched off too, for the same reasons.)
+
+die() { echo "hh-netlab: $*" >&2; exit 2; }
+usage() { sed -n '7,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+[ "$(id -u)" = 0 ] || die "must run as root (through sudo)"
+
+# The distro's own network namespace, wherever this was called from (the lab itself runs inside hhlab).
+hostns() { nsenter --net=/proc/1/ns/net -- "$@"; }
+inns() { nsenter --net="/run/netns/$NS" -- "$@"; }
+host_if() { echo "hhl-$1h"; }
+ns_if() { echo "hhl-$1n"; }
+# The IFB that carries a player's traffic in one direction, and which side it lives on.
+up_ifb() { echo "hhl-$1u"; }    # inside the namespace: client-to-server packets arriving at hhl-pNn
+down_ifb() { echo "hhl-$1d"; }  # outside: server-to-client packets arriving at hhl-pNh
+index_of() { case "$1" in c0) echo 0 ;; p[1-4]) echo "${1#p}" ;; *) die "unknown link $1" ;; esac; }
+ns_exists() { [ -e "/run/netns/$NS" ]; }
+need_ns() { ns_exists || die "namespace $NS does not exist: run 'hh-netlab up'"; }
+audit() { logger -t hh-netlab -- "uid=${SUDO_UID:-0} $*" 2>/dev/null || true; }
+
+lock() {
+  exec 9>"$LOCK"
+  flock -w 15 9 || die "another hh-netlab command is still running"
+}
+
+# --- checking values -------------------------------------------------------------------------------------------------------------
+
+int_in() { # value min max name
+  [[ "$1" =~ ^[0-9]{1,8}$ ]] || die "$4 must be a whole number"
+  (( 10#$1 >= $2 && 10#$1 <= $3 )) || die "$4 must be between $2 and $3"
+  echo $((10#$1))
+}
+dec_in() { # value min max name: up to 3 decimal places
+  [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3})?$ ]] || die "$4 must be a number with at most 3 decimals"
+  awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v + 0 >= lo && v + 0 <= hi) }' || die "$4 must be between $2 and $3"
+  echo "$1"
+}
+targets_of() {
+  case "$1" in
+    all) echo "${PLAYERS[*]}" ;;
+    p[1-4]) echo "$1" ;;
+    *) die "target is p1, p2, p3, p4 or all (the control link c0 is never impaired)" ;;
+  esac
+}
+
+# --- topology --------------------------------------------------------------------------------------------------------------------
+
+set_offloads() { # on|off ns|host iface
+  local state=$1 where=$2 dev=$3 run=hostns feature
+  [ "$where" = ns ] && run=inns
+  for feature in "${OFFLOADS[@]}"; do $run ethtool -K "$dev" "$feature" "$state" >/dev/null 2>&1 || true; done
+}
+
+tcx() { # ns|host tc-arguments...
+  local where=$1
+  shift
+  if [ "$where" = ns ]; then tc -n "$NS" "$@"; else hostns tc "$@"; fi
+}
+
+# A clean IFB queue: a plain FIFO, so a clean link has the same path as an impaired one and no AQM of its own.
+clear_dev() { # ns|host ifb
+  tcx "$1" qdisc replace dev "$2" root pfifo limit 10000
+}
+
+# Every packet arriving at a player link's veth end goes through that direction's IFB.
+wire_ifbs() { # player
+  local p=$1 h n u d
+  h=$(host_if "$p"); n=$(ns_if "$p"); u=$(up_ifb "$p"); d=$(down_ifb "$p")
+  ip -n "$NS" link show "$u" >/dev/null 2>&1 || ip -n "$NS" link add "$u" type ifb
+  hostns ip link show "$d" >/dev/null 2>&1 || hostns ip link add "$d" type ifb
+  inns sysctl -qw "net.ipv6.conf.$u.disable_ipv6=1" || true
+  hostns sysctl -qw "net.ipv6.conf.$d.disable_ipv6=1" || true
+  ip -n "$NS" link set "$u" up
+  hostns ip link set "$d" up
+  set_offloads off ns "$u"
+  set_offloads off host "$d"
+  clear_dev ns "$u"
+  clear_dev host "$d"
+  tcx ns qdisc del dev "$n" ingress 2>/dev/null || true
+  tcx host qdisc del dev "$h" ingress 2>/dev/null || true
+  # Anything left on the veths' egress by an older helper goes too.
+  tcx ns qdisc del dev "$n" root 2>/dev/null || true
+  tcx host qdisc del dev "$h" root 2>/dev/null || true
+  tcx ns qdisc add dev "$n" handle ffff: ingress
+  tcx ns filter add dev "$n" parent ffff: protocol all prio 1 matchall action mirred egress redirect dev "$u"
+  tcx host qdisc add dev "$h" handle ffff: ingress
+  tcx host filter add dev "$h" parent ffff: protocol all prio 1 matchall action mirred egress redirect dev "$d"
+}
+
+check_free_range() {
+  # Refuse to shadow anything that is not ours: an address in 10.231.0.0/16 on another interface of the distro.
+  local foreign
+  foreign=$(hostns ip -o -4 addr show | awk -v net="$NET." '$4 ~ "^" net && $2 !~ /^hhl-/ { print $2 }' | head -1)
+  [ -z "$foreign" ] || die "$NET.0.0/16 is already used by $foreign; not touching it"
+}
+
+cmd_up() {
+  [ $# -eq 0 ] || usage
+  lock
+  check_free_range
+  ns_exists || ip netns add "$NS"
+  ip -n "$NS" link set lo up
+  local key i h n
+  for key in "${LINKS[@]}"; do
+    i=$(index_of "$key"); h=$(host_if "$key"); n=$(ns_if "$key")
+    # A half-made pair (an interrupted run) is removed and made again.
+    if ! hostns ip link show "$h" >/dev/null 2>&1 || ! ip -n "$NS" link show "$n" >/dev/null 2>&1; then
+      hostns ip link del "$h" 2>/dev/null || true
+      ip -n "$NS" link del "$n" 2>/dev/null || true
+      hostns ip link add "$h" mtu 1500 type veth peer name "$n" mtu 1500 netns "$NS"
+    fi
+    # IPv6 off on the lab links only: no router solicitations or duplicate-address probes in the counters.
+    hostns sysctl -qw "net.ipv6.conf.$h.disable_ipv6=1" || true
+    inns sysctl -qw "net.ipv6.conf.$n.disable_ipv6=1" || true
+    hostns ip link set "$h" mtu 1500 up
+    ip -n "$NS" link set "$n" mtu 1500 up
+    hostns ip addr flush dev "$h"
+    ip -n "$NS" addr flush dev "$n"
+    hostns ip addr add "$NET.$i.1/30" dev "$h"
+    ip -n "$NS" addr add "$NET.$i.2/30" dev "$n"
+    set_offloads off host "$h"
+    set_offloads off ns "$n"
+    [ "$key" = c0 ] || wire_ifbs "$key"
+  done
+  audit up
+  echo "hh-netlab: namespace $NS up: c0 (control, never impaired) and p1-p4, MTU 1500, offloads off, every link clean"
+}
+
+cmd_down() {
+  [ $# -eq 0 ] || usage
+  lock
+  if ns_exists; then
+    if [ "$(stat -L -c %i /proc/self/ns/net)" = "$(stat -L -c %i "/run/netns/$NS")" ]; then die "run 'down' from outside the namespace"; fi
+    local pids pid tries
+    pids=$(ip netns pids "$NS" || true)
+    if [ -n "$pids" ]; then
+      for pid in $pids; do kill -TERM "$pid" 2>/dev/null || true; done
+      for tries in 1 2 3 4 5 6 7 8 9 10; do
+        [ -n "$(ip netns pids "$NS" || true)" ] || break
+        sleep 0.3
+      done
+      for pid in $(ip netns pids "$NS" || true); do kill -KILL "$pid" 2>/dev/null || true; done
+      sleep 0.2
+    fi
+    ip netns del "$NS"
+  fi
+  # Deleting the namespace deletes its ends, and a veth pair goes with either end; this catches a host end left by a crash.
+  local key
+  for key in "${LINKS[@]}"; do hostns ip link del "$(host_if "$key")" 2>/dev/null || true; done
+  for key in "${PLAYERS[@]}"; do hostns ip link del "$(down_ifb "$key")" 2>/dev/null || true; done
+  audit down
+  echo "hh-netlab: namespace $NS and its links removed"
+}
+
+# --- impairment ------------------------------------------------------------------------------------------------------------------
+
+cmd_impair() {
+  [ $# -ge 2 ] || usage
+  need_ns
+  local players dirs
+  players=$(targets_of "$1")
+  case "$2" in up) dirs=up ;; down) dirs=down ;; both) dirs="up down" ;; *) die "direction is up, down or both" ;; esac
+  shift 2
+  [ $# -le 9 ] || die "too many settings"
+  local delay=0 jitter=0 dist=uniform loss=0 burst=1 rate=0 limit=1000 reorder=keep setting seen=" "
+  for setting in "$@"; do
+    local key=${setting%%=*} value=${setting#*=}
+    [[ "$setting" == *=* ]] || die "settings are key=value"
+    [[ "$seen" != *" $key "* ]] || die "$key given twice"
+    seen+="$key "
+    case "$key" in
+      delay) delay=$(int_in "$value" 0 10000 delay) ;;
+      jitter) jitter=$(int_in "$value" 0 5000 jitter) ;;
+      dist) case "$value" in uniform | normal | pareto | paretonormal) dist=$value ;; *) die "dist is uniform, normal, pareto or paretonormal" ;; esac ;;
+      loss) loss=$(dec_in "$value" 0 100 loss) ;;
+      burst) burst=$(dec_in "$value" 1 100 burst) ;;
+      rate) rate=$(int_in "$value" 0 10000000 rate) ;;
+      limit) limit=$(int_in "$value" 1 100000 limit) ;;
+      reorder) case "$value" in keep | allow) reorder=$value ;; *) die "reorder is keep or allow" ;; esac ;;
+      *) die "unknown setting $key (delay jitter dist loss burst rate limit reorder)" ;;
+    esac
+  done
+
+  local args=(limit "$limit")
+  if (( delay > 0 || jitter > 0 )); then
+    args+=(delay "${delay}ms")
+    if (( jitter > 0 )); then
+      args+=("${jitter}ms")
+      [ "$dist" = uniform ] || args+=(distribution "$dist")
+    fi
+  fi
+  local lossy=0
+  if awk -v l="$loss" 'BEGIN { exit !(l > 0) }'; then
+    lossy=1
+    if awk -v l="$loss" -v b="$burst" 'BEGIN { exit !(b > 1 && l < 100) }'; then
+      # Simple Gilbert model: a bad state that loses everything, left with probability r = 1/burst, so bursts average `burst`
+      # packets; entered with probability p chosen so the long-run loss is `loss`.
+      local p r
+      r=$(awk -v b="$burst" 'BEGIN { printf "%.4f", 100 / b }')
+      p=$(awk -v l="$loss" -v r="$r" 'BEGIN { printf "%.4f", (l / (100 - l)) * r }')
+      awk -v p="$p" 'BEGIN { exit !(p <= 100) }' || die "loss $loss% with bursts of $burst is not reachable"
+      args+=(loss gemodel "${p}%" "${r}%" 100% 0%)
+    else
+      args+=(loss random "${loss}%")
+    fi
+  fi
+  if (( rate > 0 )); then
+    args+=(rate "${rate}kbit")
+  elif (( jitter > 0 )) && [ "$reorder" = keep ]; then
+    # netem sorts by send time, so jitter alone reorders packets. With a rate set, each packet leaves no earlier than the one
+    # before it: a fast enough rate keeps the order (as a real queue does) and costs about a microsecond per packet.
+    args+=(rate 10gbit)
+  fi
+
+  local clean=0
+  (( delay == 0 && jitter == 0 && rate == 0 && lossy == 0 )) && clean=1
+  lock
+  local player dir dev where
+  for player in $players; do
+    for dir in $dirs; do
+      if [ "$dir" = up ]; then dev=$(up_ifb "$player"); where=ns; else dev=$(down_ifb "$player"); where=host; fi
+      if (( clean )); then clear_dev "$where" "$dev"; else tcx "$where" qdisc replace dev "$dev" root netem "${args[@]}"; fi
+    done
+  done
+  audit "impair $players $dirs ${args[*]}"
+  if (( clean )); then echo "clean: $players ($dirs)"; else echo "netem ${args[*]}: $players ($dirs)"; fi
+}
+
+cmd_clear() {
+  [ $# -le 1 ] || usage
+  need_ns
+  local players player
+  players=$(targets_of "${1:-all}")
+  lock
+  for player in $players; do
+    clear_dev ns "$(up_ifb "$player")"
+    clear_dev host "$(down_ifb "$player")"
+  done
+  audit "clear $players"
+  echo "clean: $players"
+}
+
+cmd_offload() {
+  [ $# -eq 1 ] || usage
+  case "$1" in on | off) ;; *) die "offload on|off" ;; esac
+  need_ns
+  lock
+  local key
+  for key in "${LINKS[@]}"; do
+    set_offloads "$1" host "$(host_if "$key")"
+    set_offloads "$1" ns "$(ns_if "$key")"
+  done
+  audit "offload $1"
+  echo "offloads $1 on every lab link"
+}
+
+# --- looking ---------------------------------------------------------------------------------------------------------------------
+
+offload_line() { # ns|host iface
+  local run=hostns
+  [ "$1" = ns ] && run=inns
+  $run ethtool -k "$2" 2>/dev/null | awk '
+    /^tcp-segmentation-offload:/ { o = o " tso=" $2 }
+    /^generic-segmentation-offload:/ { o = o " gso=" $2 }
+    /^generic-receive-offload:/ { o = o " gro=" $2 }
+    /^tx-udp-segmentation:/ { o = o " uso=" $2 }
+    /^rx-gro-list:/ { o = o " gro-list=" $2 }
+    /^rx-udp-gro-forwarding:/ { o = o " udp-gro-fwd=" $2 }
+    END { print substr(o, 2) }'
+}
+
+cmd_status() {
+  [ $# -eq 0 ] || usage
+  if ! ns_exists; then echo "namespace: absent"; return; fi
+  echo "namespace: $NS"
+  echo "processes: $(ip netns pids "$NS" | wc -l)"
+  echo "tcp: host $(hostns cat /proc/sys/net/ipv4/tcp_congestion_control) / namespace $(inns cat /proc/sys/net/ipv4/tcp_congestion_control); ecn host $(hostns cat /proc/sys/net/ipv4/tcp_ecn) / namespace $(inns cat /proc/sys/net/ipv4/tcp_ecn)"
+  local key h n
+  for key in "${LINKS[@]}"; do
+    h=$(host_if "$key"); n=$(ns_if "$key")
+    echo "link $key"
+    echo "  host $(hostns ip -br addr show dev "$h" 2>/dev/null || echo "$h missing") mtu $(hostns cat "/sys/class/net/$h/mtu" 2>/dev/null || echo ?)"
+    echo "    offloads $(offload_line host "$h")"
+    [ "$key" = c0 ] || echo "    down (server to client) $(down_ifb "$key"): $(hostns tc qdisc show dev "$(down_ifb "$key")" root 2>/dev/null | head -1); redirect $(hostns tc filter show dev "$h" ingress 2>/dev/null | grep -io 'redirect to device [a-z0-9-]*' || echo none)"
+    echo "  ns   $(ip -n "$NS" -br addr show dev "$n" 2>/dev/null || echo "$n missing") mtu $(ip -n "$NS" -o link show dev "$n" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "mtu") print $(i + 1) }')"
+    echo "    offloads $(offload_line ns "$n")"
+    [ "$key" = c0 ] || echo "    up (client to server) $(up_ifb "$key"): $(tc -n "$NS" qdisc show dev "$(up_ifb "$key")" root 2>/dev/null | head -1); redirect $(tc -n "$NS" filter show dev "$n" ingress 2>/dev/null | grep -io 'redirect to device [a-z0-9-]*' || echo none)"
+  done
+}
+
+cmd_stats() {
+  [ $# -eq 0 ] || usage
+  need_ns
+  local key
+  echo "@@ time $(date +%s%3N)"
+  for key in "${PLAYERS[@]}" c0; do
+    if [ "$key" != c0 ]; then
+      echo "@@ qdisc up $key"
+      tc -n "$NS" -s -j qdisc show dev "$(up_ifb "$key")" root
+      echo
+      echo "@@ qdisc down $key"
+      hostns tc -s -j qdisc show dev "$(down_ifb "$key")" root
+      echo
+    fi
+    echo "@@ link up $key"
+    hostns ip -s -j link show dev "$(host_if "$key")"
+    echo
+    echo "@@ link down $key"
+    ip -n "$NS" -s -j link show dev "$(ns_if "$key")"
+    echo
+  done
+  # The client ends (the edge relay, outside) and the server ends (inside) of every TCP connection on a lab link.
+  echo "@@ ss client"
+  hostns ss -tinH state established "( dst $NET.0.0/16 )"
+  echo "@@ ss server"
+  inns ss -tinH state established "( src $NET.0.0/16 )"
+  echo "@@ end"
+}
+
+cmd_capture() {
+  [ $# -eq 2 ] || usage
+  need_ns
+  local link=$1 seconds dev
+  [[ "$link" =~ ^(c0|p[1-4])[hn]$ ]] || die "link is c0h, c0n, p1h, p1n ... p4n"
+  seconds=$(int_in "$2" 1 60 seconds)
+  [ -f "$CAPTURE" ] || die "$CAPTURE is not installed"
+  dev="hhl-$link"
+  if [[ "$link" == *h ]]; then
+    hostns /usr/bin/python3 -I -S "$CAPTURE" "$dev" "$seconds"
+  else
+    inns /usr/bin/python3 -I -S "$CAPTURE" "$dev" "$seconds"
+  fi
+}
+
+cmd_exec() {
+  [ "${1:-}" = -- ] || die "exec -- <command...>"
+  shift
+  [ $# -ge 1 ] || die "exec -- <command...>"
+  need_ns
+  local uid=${SUDO_UID:-} gid=${SUDO_GID:-}
+  [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ ]] || die "exec needs the caller's identity from sudo"
+  (( uid != 0 )) || die "exec never runs commands as root"
+  getent passwd "$uid" >/dev/null || die "no user $uid"
+  # The lock is not held: a lab running here calls back into this helper.
+  exec nsenter --net="/run/netns/$NS" -- setpriv --reuid="$uid" --regid="$gid" --init-groups --inh-caps=-all -- "$@"
+}
+
+case "${1:-}" in
+  up) shift; cmd_up "$@" ;;
+  down) shift; cmd_down "$@" ;;
+  impair) shift; cmd_impair "$@" ;;
+  clear) shift; cmd_clear "$@" ;;
+  offload) shift; cmd_offload "$@" ;;
+  status) shift; cmd_status "$@" ;;
+  stats) shift; cmd_stats "$@" ;;
+  capture) shift; cmd_capture "$@" ;;
+  exec) shift; cmd_exec "$@" ;;
+  *) usage ;;
+esac

@@ -1,0 +1,28 @@
+{
+  "name": "release-profiles",
+  "title": "Release profiles: connections real players have",
+  "description": "Home Wi-Fi, 4G, a far server, a congested line and short dropouts, everyone on the same kind of link. Run at each layer to compare.",
+  "variants": ["packet", "message", "stream"],
+  "seed": 402,
+  "settleSeconds": 3,
+  "steps": [
+    { "title": "Home Wi-Fi, healthy", "seconds": 28, "set": ["net all {layer} latency=6 jitter=5 loss=0.2 burst=2"] },
+    { "title": "Home Wi-Fi, busy evening", "seconds": 28, "set": ["net all {layer} latency=12 jitter=15 loss=1 burst=3"] },
+    { "title": "4G, good signal", "seconds": 28, "set": ["net all up {layer} latency=30 jitter=10 loss=0.3 bw=5000", "net all down {layer} latency=25 jitter=10 loss=0.3 bw=20000"] },
+    { "title": "4G, on the move", "seconds": 28, "set": ["net all up {layer} latency=45 jitter=25 loss=1.5 burst=4 bw=1500", "net all down {layer} latency=40 jitter=25 loss=1.5 burst=4 bw=4000"] },
+    { "title": "Far server", "seconds": 28, "set": ["net all {layer} latency=70 jitter=5 loss=0.2"] },
+    { "title": "Congested shared line", "seconds": 28, "set": ["net all up {layer} latency=40 jitter=20 loss=2 burst=2 bw=400", "net all down {layer} latency=40 jitter=20 loss=2 burst=2 bw=1200"] },
+    {
+      "title": "Wi-Fi with 1 s dropouts",
+      "seconds": 28,
+      "set": ["net all {layer} latency=12 jitter=5"],
+      "events": [{ "at": 7, "do": "{outage} all 1" }, { "at": 17, "do": "{outage} all 1" }]
+    },
+    {
+      "title": "A 3 s dropout",
+      "seconds": 28,
+      "set": ["net all {layer} latency=12 jitter=5"],
+      "events": [{ "at": 8, "do": "{outage} all 3" }]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "packet-smoke",
+  "title": "Packet lab smoke test",
+  "description": "A minute to check the packet lab end to end: a clean link, real delay and loss on one player, and a blackout.",
+  "requires": "packet",
+  "seed": 400,
+  "settleSeconds": 2,
+  "steps": [
+    { "title": "Clean", "seconds": 15, "set": [] },
+    { "title": "P2: 80 ms round trip, 2% loss", "seconds": 20, "set": ["net p2 packet latency=40 jitter=4 loss=2"] },
+    { "title": "P3: 2 s blackout", "seconds": 20, "set": ["net p3 packet latency=10"], "events": [{ "at": 5, "do": "blackout p3 2" }] }
+  ]
+}

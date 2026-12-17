@@ -26,7 +26,7 @@ const send = labLink({ t: 'hello', role: 'viewer' }, onMessage);
 const command = (line: string): void => send({ t: 'cmd', line });
 
 async function buildStage(): Promise<void> {
-  const config = (await (await fetch('/config')).json()) as { players: Record<PlayerKey, string>; mode: string; seed: number };
+  const config = (await (await fetch('/config')).json()) as { players: Record<PlayerKey, string>; mode: string; seed: number; frameHost?: string };
   for (const cell of [...PLAYERS, 'server' as const]) {
     const box = el('div', '', 'cell');
     const frame = el('iframe');
@@ -36,7 +36,7 @@ async function buildStage(): Promise<void> {
     else {
       // A host name each, so the browser can give every client its own process (and its own storage).
       const query = new URLSearchParams({ player: cell, seed: String(config.seed), mode: config.mode, mp: config.players[cell], debug: '' });
-      frame.src = `http://${cell}.localhost:${window.location.port}/client.html?${query}`;
+      frame.src = `http://${(config.frameHost ?? '{cell}.localhost').replace('{cell}', cell)}:${window.location.port}/client.html?${query}`;
     }
     const label = el('button');
     label.onclick = () => command(`view ${state?.view === cell ? 'split' : cell}`);

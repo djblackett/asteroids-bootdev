@@ -1,0 +1,20 @@
+{
+  "name": "censor-check",
+  "title": "Censor check: one player impaired, three clean",
+  "description": "Does a condition make its own browser pause? Only P1's link is impaired; if P1's page is censored more than the others, the pauses come from the condition, not the machine (docs/multiplayer-packet-lab.md#noise).",
+  "variants": ["packet", "message", "stream"],
+  "seed": 402,
+  "settleSeconds": 3,
+  "steps": [
+    { "title": "Clean", "seconds": 25, "set": ["net all {layer} latency=40 jitter=4"] },
+    { "title": "P1: 5% loss", "seconds": 25, "set": ["net all {layer} latency=40 jitter=4", "net p1 {layer} latency=40 jitter=4 loss=5"] },
+    { "title": "P1: 2% loss in bursts of 3", "seconds": 25, "set": ["net all {layer} latency=40 jitter=4", "net p1 {layer} latency=40 jitter=4 loss=2 burst=3"] },
+    { "title": "P1: jitter 30 ms", "seconds": 25, "set": ["net all {layer} latency=40 jitter=4", "net p1 {layer} latency=40 jitter=30"] },
+    {
+      "title": "P1: a 5 s outage",
+      "seconds": 30,
+      "set": ["net all {layer} latency=40 jitter=4"],
+      "events": [{ "at": 6, "do": "{outage} p1 5" }]
+    }
+  ]
+}

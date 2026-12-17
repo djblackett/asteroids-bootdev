@@ -1,0 +1,4 @@
+# Run inside WSL or Linux: keep Unix line endings whatever core.autocrlf says.
+*.sh text eol=lf
+lab/packet/hh-netlab text eol=lf
+lab/packet/*.py text eol=lf

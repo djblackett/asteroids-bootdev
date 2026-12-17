@@ -1,0 +1,23 @@
+{
+  "name": "release-ladder",
+  "title": "Release ladder: delay, jitter and loss in small steps",
+  "description": "Everyone on the same link, made a little worse each step, to find where play first becomes noticeably worse. Run at each layer to compare the same configured conditions.",
+  "variants": ["packet", "message", "stream"],
+  "seed": 401,
+  "settleSeconds": 3,
+  "steps": [
+    { "title": "Clean", "seconds": 25, "set": [] },
+    { "title": "40 ms round trip", "seconds": 25, "set": ["net all {layer} latency=20 jitter=2"] },
+    { "title": "80 ms round trip", "seconds": 25, "set": ["net all {layer} latency=40 jitter=4"] },
+    { "title": "120 ms round trip", "seconds": 25, "set": ["net all {layer} latency=60 jitter=6"] },
+    { "title": "160 ms round trip", "seconds": 25, "set": ["net all {layer} latency=80 jitter=8"] },
+    { "title": "220 ms round trip", "seconds": 25, "set": ["net all {layer} latency=110 jitter=10"] },
+    { "title": "80 ms, jitter 15 ms", "seconds": 25, "set": ["net all {layer} latency=40 jitter=15"] },
+    { "title": "80 ms, jitter 30 ms", "seconds": 25, "set": ["net all {layer} latency=40 jitter=30"] },
+    { "title": "80 ms, 0.5% loss", "seconds": 25, "set": ["net all {layer} latency=40 jitter=4 loss=0.5"] },
+    { "title": "80 ms, 1% loss", "seconds": 25, "set": ["net all {layer} latency=40 jitter=4 loss=1"] },
+    { "title": "80 ms, 2% loss", "seconds": 25, "set": ["net all {layer} latency=40 jitter=4 loss=2"] },
+    { "title": "80 ms, 2% loss in bursts of 3", "seconds": 25, "set": ["net all {layer} latency=40 jitter=4 loss=2 burst=3"] },
+    { "title": "80 ms, 5% loss", "seconds": 25, "set": ["net all {layer} latency=40 jitter=4 loss=5"] }
+  ]
+}

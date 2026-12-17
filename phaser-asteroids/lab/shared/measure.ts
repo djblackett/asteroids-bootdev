@@ -106,6 +106,8 @@ export interface ClientSample {
   heldFrames: number;
   /** Stretches with the controls held that ended in this sample (ms). */
   holdMs: number[];
+  /** How long the stretch of held controls still going when this sample was taken has lasted (ms; 0 if none). */
+  holdOpenMs: number;
   /** Visible jumps: excess distance (px). */
   ownJumpsPx: number[];
   remoteJumpsPx: number[];
@@ -120,8 +122,10 @@ export interface ClientSample {
   drawnFrames: number;
   underrunFrames: number;
   holdingFrames: number;
-  /** Underruns that ended in this sample: how long each lasted (ms). */
+  /** Underruns that ended in this sample: how long each lasted (ms). One cut short by a reconnect or the round's end counts as ended. */
   underrunMs: number[];
+  /** How long the underrun still going when this sample was taken has lasted (ms; 0 if none). */
+  underrunOpenMs: number;
   /** Remote ships and asteroids: drawn position against the server's at the drawn tick (px; a ship in another life is skipped). */
   remoteErrorPx: number[];
   worldErrorPx: number[];
@@ -130,6 +134,13 @@ export interface ClientSample {
   rttMs: number | null;
   snapshots: number;
   unacked: number;
+  /**
+   * Time between the lab's own clock messages (sent every 50 ms over its never-impaired channel) arriving at this page. Much
+   * longer than 50 ms means the browser itself stalled, whatever the game's link was doing.
+   */
+  controlGapMs: number[];
+  /** How long the page was hidden (window minimized, on another desktop, screen locked) since the last sample: nothing is drawn then. */
+  hiddenMs: number;
 }
 
 export const emptySample = (): ClientSample => ({
@@ -143,6 +154,7 @@ export const emptySample = (): ClientSample => ({
   flyingFrames: 0,
   heldFrames: 0,
   holdMs: [],
+  holdOpenMs: 0,
   ownJumpsPx: [],
   remoteJumpsPx: [],
   worldJumpsPx: [],
@@ -153,10 +165,13 @@ export const emptySample = (): ClientSample => ({
   underrunFrames: 0,
   holdingFrames: 0,
   underrunMs: [],
+  underrunOpenMs: 0,
   remoteErrorPx: [],
   worldErrorPx: [],
   recoveryMs: [],
   rttMs: null,
   snapshots: 0,
   unacked: 0,
+  controlGapMs: [],
+  hiddenMs: 0,
 });

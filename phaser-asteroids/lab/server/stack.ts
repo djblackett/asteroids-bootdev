@@ -12,8 +12,9 @@ import { PLAYERS, type PlayerKey } from '../shared/conditions';
 import type { FromPage, PageRole, ToPage } from '../shared/messages';
 import { Lab } from './lab';
 import { Network } from './network';
+import { HelperControl, LinkMonitor, runHelper } from './packet';
 import { reportMarkdown, type Recorder } from './recorder';
-import { loadTour, type Presets, type Tour } from './tours';
+import { loadTours, type Presets, type Tour } from './tours';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -40,6 +41,15 @@ export interface StackOptions {
   coarseTimers?: boolean;
   /** Ordinary lives: ships can be eliminated and rounds end. */
   mortal?: boolean;
+  /**
+   * The packet lab (docs/multiplayer-packet-lab.md): this process runs inside the helper's network namespace, the console listens
+   * on the control link (`bindHost`) and each player's port on that player's own link (`playerHosts`), and the packet layer works.
+   * `publicHost` is the address the browser uses (WSL's own, where the edge relay listens) instead of the loopback address.
+   */
+  packet?: boolean;
+  bindHost?: string;
+  playerHosts?: readonly string[];
+  publicHost?: string;
 }
 
 /**
@@ -71,23 +81,37 @@ export interface Stack {
   close(): Promise<void>;
 }
 
+/** Every tour, packet-lab ones included (`requires`); a stack outside the packet lab offers only the others. */
 export function loadScenarios(root: string): { presets: Presets; tours: Map<string, Tour> } {
   const presets = JSON.parse(readFileSync(join(root, 'lab', 'presets.json'), 'utf8')) as Presets;
   const dir = join(root, 'lab', 'scenarios');
   const tours = new Map<string, Tour>();
   for (const file of readdirSync(dir).filter((f) => f.endsWith('.json')).sort()) {
-    const tour = loadTour(JSON.parse(readFileSync(join(dir, file), 'utf8')), presets);
-    tours.set(tour.name, tour);
+    for (const tour of loadTours(JSON.parse(readFileSync(join(dir, file), 'utf8')), presets)) tours.set(tour.name, tour);
   }
   return { presets, tours };
 }
 
-/** Browser origins that may talk to the hub: this machine's own names only. */
-const isLocalOrigin = (origin: string | undefined): boolean => !origin || /^http:\/\/(127\.0\.0\.1|localhost|[a-z0-9-]+\.localhost)(:\d+)?$/.test(origin);
+/**
+ * In the packet lab every client page gets a name of its own that the browser is told to resolve to WSL's address (see
+ * browser.ts): `*.localhost` always means this machine's loopback address, which is not where the packet lab listens.
+ */
+export const PACKET_FRAME_HOST = 'hh-{cell}.test';
+
+/** Browser origins that may talk to the hub: this machine's own names only (and, in the packet lab, WSL's address and the frame names). */
+const isLocalOrigin = (origin: string | undefined, publicHost?: string): boolean =>
+  !origin ||
+  /^http:\/\/(127\.0\.0\.1|localhost|[a-z0-9-]+\.localhost)(:\d+)?$/.test(origin) ||
+  (!!publicHost && new RegExp(`^http://(${publicHost.replaceAll('.', '\\.')}|hh-p[1-4]\\.test)(:\\d+)?$`).test(origin));
 
 export async function startStack(options: StackOptions): Promise<Stack> {
   const log = options.log ?? (() => undefined);
-  const { presets, tours } = loadScenarios(options.root);
+  const { presets, tours: all } = loadScenarios(options.root);
+  const tours = new Map([...all].filter(([, tour]) => options.packet || tour.requires !== 'packet'));
+  const bindHost = options.bindHost ?? '127.0.0.1';
+  const packet = options.packet ? new HelperControl(runHelper, log) : undefined;
+  // A run that was interrupted may have left a link impaired.
+  if (packet) await runHelper(['clear', 'all']);
   const webRoot = resolve(options.root, 'dist-lab', 'web');
   let lab: Lab | null = null;
   const releaseTimers = process.platform === 'win32' && !options.coarseTimers ? preciseTimers() : null;
@@ -109,6 +133,10 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     basePort: options.proxyPort ?? 0,
     seed: options.seed ?? 1,
     onChange: () => lab?.conditionsChanged(),
+    host: bindHost,
+    ...(options.playerHosts ? { hosts: options.playerHosts } : {}),
+    ...(options.publicHost ? { publicHost: options.publicHost } : {}),
+    ...(packet ? { packet } : {}),
   });
 
   const pages = new Map<WebSocket, { role: PageRole; player?: PlayerKey }>();
@@ -122,6 +150,15 @@ export async function startStack(options: StackOptions): Promise<Stack> {
   };
 
   const environment: Record<string, string> = {};
+  if (packet) {
+    const status = await runHelper(['status']);
+    const offloads = status.split('\n').filter((l) => l.trim().startsWith('offloads'));
+    const on = offloads.some((l) => /=on\b/.test(l));
+    if (on) log('packet lab: an offload is ON on a lab link, so netem may see super-packets: run hh-netlab up again');
+    environment.network = `packet lab: namespace hhlab, a veth pair per player (MTU 1500), netem on each receiving end's IFB; segmentation and receive offloads ${on ? 'ON (not wire-sized!)' : 'off'}; ${status.split('\n').find((l) => l.startsWith('tcp:')) ?? ''}`;
+  } else {
+    environment.network = 'loopback; message and stream layers only';
+  }
   const writeReport = (recorder: Recorder, name: string): string => {
     const report = recorder.report(name, environment);
     const dir = join(options.root, 'lab', 'results', `${report.createdAt.replace(/[:.]/g, '-')}-${name}`);
@@ -141,14 +178,29 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     running.onServerTick();
   };
   const poll = setInterval(() => running.poll(), 500);
+  const monitor = packet
+    ? new LinkMonitor(
+        (deltas) => {
+          for (const [player, delta] of Object.entries(deltas)) if (delta) running.recorder.addLink(player as PlayerKey, delta);
+        },
+        runHelper,
+        log,
+      )
+    : null;
+  monitor?.start();
 
-  const config = { players: Object.fromEntries(PLAYERS.map((p) => [p, network.url(p)])), mode: options.mode ?? 'coop', seed: options.seed ?? 1 };
+  const config = {
+    players: Object.fromEntries(PLAYERS.map((p) => [p, network.url(p)])),
+    mode: options.mode ?? 'coop',
+    seed: options.seed ?? 1,
+    ...(options.publicHost ? { frameHost: PACKET_FRAME_HOST } : {}),
+  };
 
   const http = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (req.method === 'POST' && url.pathname === '/cmd') {
       // Not reachable from a web page on another origin.
-      if (!isLocalOrigin(req.headers.origin)) return void res.writeHead(403).end('forbidden');
+      if (!isLocalOrigin(req.headers.origin, options.publicHost)) return void res.writeHead(403).end('forbidden');
       let body = '';
       req.on('data', (chunk) => {
         body += chunk;
@@ -179,7 +231,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
   const hub = new WebSocketServer({
     server: http,
     path: '/lab',
-    verifyClient: ({ origin }: { origin: string }) => isLocalOrigin(origin),
+    verifyClient: ({ origin }: { origin: string }) => isLocalOrigin(origin, options.publicHost),
   });
   hub.on('connection', (ws) => {
     ws.on('error', () => undefined);
@@ -206,7 +258,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
 
   await new Promise<void>((done, reject) => {
     http.once('error', reject);
-    http.listen(options.hubPort ?? 0, '127.0.0.1', () => done());
+    http.listen(options.hubPort ?? 0, bindHost, () => done());
   });
 
   const stack: Stack = {
@@ -216,9 +268,14 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     environment,
     onQuit: () => undefined,
     writeReport: (name) => writeReport(running.recorder, name),
-    hubUrl: `http://127.0.0.1:${(http.address() as AddressInfo).port}/`,
+    hubUrl: `http://${options.publicHost ?? '127.0.0.1'}:${(http.address() as AddressInfo).port}/`,
     close: async () => {
       clearInterval(poll);
+      monitor?.stop();
+      if (packet) {
+        await packet.idle();
+        await runHelper(['clear', 'all']).catch((e: unknown) => log(String(e)));
+      }
       running.dispose();
       for (const ws of pages.keys()) ws.terminate();
       await new Promise<void>((done) => hub.close(() => done()));

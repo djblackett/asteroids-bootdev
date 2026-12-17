@@ -25,9 +25,31 @@ export interface Tour {
   mode: RoomMode;
   settleSeconds: number;
   steps: TourStep[];
+  /** `packet`: only the packet lab can run it. */
+  requires?: 'packet';
+  /** For a tour made from a file with variants: the file's name, and the layer this one impairs. */
+  family?: string;
+  variant?: Variant;
 }
 
-const STEP_COMMANDS = new Set<Command['type']>(['net', 'preset', 'stall', 'drop', 'clear', 'mark', 'predict', 'inputs', 'interp']);
+/**
+ * The layers one tour file can be run at, to compare the same configured conditions at each. In its commands `{layer}` becomes
+ * the layer and `{outage}` becomes `blackout` (packet) or `stall` (the others). What a layer cannot do is left out, and said so in
+ * the step's conditions: the stream layer has no loss, and only the packet layer has loss bursts.
+ */
+export const VARIANTS = ['packet', 'message', 'stream'] as const;
+export type Variant = (typeof VARIANTS)[number];
+
+export function variantLine(line: string, variant: Variant): string | null {
+  let words = line.replaceAll('{layer}', variant).replaceAll('{outage}', variant === 'packet' ? 'blackout' : 'stall').split(/\s+/);
+  if (words[0] !== 'net') return words.join(' ');
+  if (variant === 'stream') words = words.filter((w) => !w.startsWith('loss=') && !w.startsWith('burst='));
+  if (variant === 'message') words = words.filter((w) => !w.startsWith('burst='));
+  // Nothing left to set (a loss-only line at the stream layer).
+  return words.some((w) => w.includes('=')) ? words.join(' ') : null;
+}
+
+const STEP_COMMANDS = new Set<Command['type']>(['net', 'preset', 'stall', 'blackout', 'drop', 'clear', 'mark', 'predict', 'inputs', 'interp']);
 
 /** A `preset` command as the `net` commands it stands for. It replaces the targets' message-layer settings. */
 export function expandPreset(command: Extract<Command, { type: 'preset' }>, presets: Presets): Command[] {
@@ -43,6 +65,27 @@ export function expandPreset(command: Extract<Command, { type: 'preset' }>, pres
     if (!parsed.ok) throw new Error(`preset "${command.name}": ${parsed.error}`);
     return parsed.command;
   });
+}
+
+/** A tour file as the tours it makes: itself, or one per variant (`<name>-<variant>`). */
+export function loadTours(json: unknown, presets: Presets): Tour[] {
+  const t = json as Partial<Tour> & { variants?: unknown };
+  if (t && t.variants !== undefined) {
+    const variants = t.variants;
+    if (!Array.isArray(variants) || variants.length === 0 || !variants.every((v) => (VARIANTS as readonly string[]).includes(v as string))) {
+      throw new Error(`tour ${t.name ?? '?'}: variants are some of ${VARIANTS.join(', ')}`);
+    }
+    return (variants as Variant[]).map((variant) => {
+      const steps = (t.steps ?? []).map((step) => ({
+        ...step,
+        set: step.set?.map((line) => variantLine(line, variant)).filter((line): line is string => line !== null),
+        events: step.events?.map((e) => ({ ...e, do: variantLine(e.do, variant) })).filter((e): e is { at: number; do: string } => e.do !== null),
+      }));
+      const tour = loadTour({ ...t, variants: undefined, name: `${t.name}-${variant}`, title: `${t.title ?? t.name} (${variant} layer)`, steps }, presets);
+      return { ...tour, family: t.name as string, variant, ...(variant === 'packet' ? { requires: 'packet' as const } : {}) };
+    });
+  }
+  return [loadTour(json, presets)];
 }
 
 /** Checks a whole tour before any of it runs. Throws with the file's own words. */
@@ -75,6 +118,7 @@ export function loadTour(json: unknown, presets: Presets): Tour {
     mode: t.mode === 'versus' ? 'versus' : 'coop',
     settleSeconds: t.settleSeconds ?? 2,
     steps: t.steps as TourStep[],
+    ...(t.requires === 'packet' ? { requires: 'packet' as const } : {}),
   };
 }
 

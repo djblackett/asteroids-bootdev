@@ -26,7 +26,7 @@ export interface StreamProxy {
 }
 
 /** Forwards a TCP byte stream in both directions through the shapers. */
-export function startStreamProxy(port: number, targetPort: number, shapers: Pair): Promise<StreamProxy> {
+export function startStreamProxy(port: number, targetPort: number, shapers: Pair, host = '127.0.0.1'): Promise<StreamProxy> {
   const sockets = new Set<Socket>();
   let refusing = false;
 
@@ -70,7 +70,7 @@ export function startStreamProxy(port: number, targetPort: number, shapers: Pair
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', () =>
+    server.listen(port, host, () =>
       resolve({
         port: (server.address() as AddressInfo).port,
         cut: () => {

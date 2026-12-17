@@ -130,13 +130,13 @@ export class Probe {
     if (!frame || !newest || this.online.room?.phase !== 'playing') {
       this.jumps.reset();
       this.previousSampledAt = null;
-      this.underrunSince = this.recoverySince = null;
+      this.endUnderrun();
       return;
     }
     if (frame.round !== this.round) {
       this.round = frame.round;
       this.jumps.reset();
-      this.underrunSince = this.recoverySince = null;
+      this.endUnderrun();
     }
     if (server) {
       const serverTick = server.tick + ((Date.now() - server.at) * SERVER_TICK_RATE) / 1000;
@@ -196,6 +196,12 @@ export class Probe {
       if (r) ast.set(id, { x: x + (r[1] - x) * f, y: y + (r[2] - y) * f });
     }
     return { ships, ast };
+  }
+
+  /** The picture of the others is gone (a reconnect that lost the seat, the round's end): an underrun in progress ends with it. */
+  private endUnderrun(): void {
+    if (this.underrunSince !== null) this.sample.underrunMs.push(performance.now() - this.underrunSince);
+    this.underrunSince = this.recoverySince = null;
   }
 
   /** Remote entities: the delay drawn at, underruns, and the drawn positions against the server's at the drawn tick. */
@@ -266,6 +272,10 @@ export class Probe {
   /** What has been measured since the last call. */
   take(): ClientSample {
     const taken = this.sample;
+    const now = performance.now();
+    // Whatever is still going counts too: an underrun that outlasts the step would otherwise never be reported.
+    taken.underrunOpenMs = this.underrunSince === null ? 0 : now - this.underrunSince;
+    taken.holdOpenMs = this.heldSince === null ? 0 : now - this.heldSince;
     this.sample = emptySample();
     this.sample.rttMs = taken.rttMs;
     return taken;

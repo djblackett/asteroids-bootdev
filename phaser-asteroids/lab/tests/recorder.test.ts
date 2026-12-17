@@ -10,14 +10,14 @@ describe('recorder', () => {
     r.addSample('p1', { ...emptySample(), frameMs: [999] });
     now = 3000;
     r.addSample('p1', { ...emptySample(), frameMs: Array(600).fill(10), bufferMs: [50, -10], ownJumpsPx: [30], snapshots: 30 });
+    for (const p of ['p2', 'p3', 'p4'] as const) r.addSample(p, { ...emptySample(), frameMs: Array(60).fill(16) });
     r.addTraffic('p1', 1000, 4000, 2);
     r.addHost(60, 1, 5);
     now = 4000;
     const report = r.report('t', {}, 'now');
     const step = report.steps[0]!;
     expect(step.players.p1).toMatchObject({ measuredFrames: 600, fps: 100, starvedPct: 50, ownJumpsPerMin: 10, downKbps: 16, upKbps: 4, messagesDropped: 2, jumpMaxPx: 30 });
-    expect(step.players.p2.fps).toBeNull();
-    expect(step.host).toMatchObject({ serverTickHz: 60, disturbed: false });
+    expect(step.host).toMatchObject({ serverTickHz: 60, disturbed: false, clientHiddenMs: 0, clientIdle: [], clientCensoredPct: 0 });
     expect(reportMarkdown(report)).not.toMatch(/DISTURBED/);
     expect(compareMarkdown(report, report)).toMatch(/100 → 100/);
   });
@@ -31,5 +31,76 @@ describe('recorder', () => {
     const report = r.report('t', {}, 'now');
     expect(report.steps[0]!.host).toMatchObject({ disturbed: true, stalls: 1, serverTickHz: 20 });
     expect(reportMarkdown(report)).toMatch(/DISTURBED/);
+  });
+
+  it('flags a step in which the window was hidden, or a page drew nothing', () => {
+    let now = 0;
+    const r = new Recorder(() => now);
+    r.begin('one', 'clean', 0);
+    for (const p of ['p1', 'p2', 'p3'] as const) r.addSample(p, { ...emptySample(), frameMs: Array(300).fill(16) });
+    r.addHost(60, 5, 5);
+    now = 5000;
+    // P4 never said anything: its page was hidden to the end.
+    const idle = r.report('t', {}, 'now').steps[0]!;
+    expect(idle.players.p4.fps).toBeNull();
+    expect(idle.host).toMatchObject({ disturbed: true, clientIdle: ['p4'], clientHiddenMs: 0 });
+
+    r.begin('two', 'clean', 0);
+    // Hidden for most of the step: nearly everything is left out.
+    for (let i = 0; i < 10; i++) {
+      for (const p of ['p1', 'p2', 'p3', 'p4'] as const) r.addSample(p, { ...emptySample(), frameMs: Array(30).fill(16), hiddenMs: p === 'p1' && i % 3 === 0 ? 1500 : 0 });
+    }
+    r.addHost(60, 5, 5);
+    now = 10_000;
+    const report = r.report('t', {}, 'now');
+    expect(report.steps[1]!.host).toMatchObject({ disturbed: true, clientIdle: ['p1'], clientHiddenMs: 6000 });
+    expect(report.steps[1]!.host.clientCensoredPct).toBeGreaterThan(25);
+    expect(reportMarkdown(report)).toMatch(/window was hidden for 6\.0 s/);
+    expect(reportMarkdown(report)).toMatch(/P4 drew almost nothing/);
+  });
+
+  it('leaves out what a short browser pause touched, and keeps the rest of the step', () => {
+    let now = 0;
+    const r = new Recorder(() => now);
+    r.begin('one', 'clean', 0);
+    for (let i = 0; i < 20; i++) {
+      for (const p of ['p1', 'p2', 'p3', 'p4'] as const) {
+        // The pause: its long frame lands in sample 9, the late lab clock in sample 10.
+        const frameMs = [...Array(29).fill(16), i === 9 ? 400 : 16];
+        r.addSample(p, { ...emptySample(), frameMs, underrunMs: i === 9 || i === 11 ? [300] : [], controlGapMs: i === 10 ? [450] : [50] });
+      }
+    }
+    r.addHost(600, 10, 5);
+    now = 10_000;
+    const step = r.report('t', {}, 'now').steps[0]!;
+    // Samples 9 to 12 are out: 4 of 20.
+    expect(step.host).toMatchObject({ disturbed: false, clientCensoredPct: 20, clientStalls: 4, clientWorstStallMs: 400 });
+    expect(step.players.p1).toMatchObject({ measuredFrames: 16 * 30, frameMaxMs: 16, underrunMaxMs: 0 });
+  });
+
+  it('counts an underrun or a hold that is still going when the step ends', () => {
+    let now = 0;
+    const r = new Recorder(() => now);
+    r.begin('one', 'outage', 0);
+    for (let i = 0; i < 10; i++) {
+      for (const p of ['p1', 'p2', 'p3', 'p4'] as const) {
+        const going = p === 'p1' && i >= 4;
+        r.addSample(p, {
+          ...emptySample(),
+          frameMs: Array(30).fill(16),
+          drawnFrames: 30,
+          underrunFrames: going ? 30 : 0,
+          underrunOpenMs: going ? (i - 3) * 500 : 0,
+          holdOpenMs: going ? (i - 3) * 400 : 0,
+          controlGapMs: [50],
+        });
+      }
+    }
+    r.addHost(600, 10, 5);
+    now = 10_000;
+    const step = r.report('t', {}, 'now').steps[0]!;
+    // The last sample is committed at the report: 6 samples of an underrun still going, 3 s by the last.
+    expect(step.players.p1).toMatchObject({ underrunMaxMs: 3000, holdMaxMs: 2400 });
+    expect(step.players.p2).toMatchObject({ underrunMaxMs: 0 });
   });
 });

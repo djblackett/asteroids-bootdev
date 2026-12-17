@@ -29,7 +29,7 @@ describe('commands', () => {
   });
 
   it('refuses loss on a TCP stream, which a user-space proxy cannot do', () => {
-    expect(error('net p1 stream loss=2')).toMatch(/netem/);
+    expect(error('net p1 stream loss=2')).toMatch(/packet layer/);
   });
 
   it('rejects mistakes with a reason', () => {

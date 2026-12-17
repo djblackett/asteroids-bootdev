@@ -3,6 +3,10 @@
 # The lab's proxies cannot drop packets; this can, so TCP's own retransmission and head-of-line blocking appear.
 # Run the lab on the same Linux machine (or inside WSL) and leave its message and stream layers clean while using this.
 #
+# Superseded for measurement by the packet lab (npm run lab:packet, docs/multiplayer-packet-lab.md). netem here sits on the
+# sending side of DEV, where TCP's segments are still GSO super-packets (up to 64 KiB on lo), so `loss` is drawn per write and
+# loses far fewer wire packets than configured. Delay and rate are fine.
+#
 #   sudo lab/netem.sh apply <p1|p2|p3|p4|all> delay=80 jitter=20 loss=2 rate=2mbit
 #   sudo lab/netem.sh show
 #   sudo lab/netem.sh clear

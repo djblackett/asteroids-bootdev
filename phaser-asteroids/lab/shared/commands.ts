@@ -15,6 +15,7 @@ export type Command =
   | { type: 'net'; targets: PlayerKey[]; layer: Layer; dirs: Direction[]; patch: Partial<Link> }
   | { type: 'preset'; name: string; targets: PlayerKey[] }
   | { type: 'stall'; targets: PlayerKey[]; seconds: number; dirs: Direction[] }
+  | { type: 'blackout'; targets: PlayerKey[]; seconds: number; dirs: Direction[] }
   | { type: 'drop'; targets: PlayerKey[]; seconds: number }
   | { type: 'clear'; targets: PlayerKey[] }
   | { type: 'view'; view: View }
@@ -33,10 +34,13 @@ export type Command =
   | { type: 'quit' };
 
 export const HELP = `Targets: all, p1..p4, or a list like p1,p3
-  net <target> [up|down] [stream] key=value ...   set conditions (default: both directions, message layer)
+  net <target> [up|down] [stream|packet] key=value ...   set conditions (default: both directions, message layer)
         latency=<ms> jitter=<ms> loss=<percent> bw=<kbit/s, or 2m>      0 switches a value off
+        burst=<packets>: packet layer only, losses in bursts of that many on average
+        packet: real packets on the player's own link (the packet lab only: npm run lab:packet)
   preset <name> <target>        apply a named condition from lab/presets.json
   stall <target> <seconds> [up|down]   hold all traffic, keep the connection open (stream level)
+  blackout <target> <seconds> [up|down]   lose every packet, TCP retransmits and backs off (packet lab only)
   drop <target> <seconds>       cut the TCP connection and refuse reconnects for that long
   clear [target]                back to a clean link
   view split|server|p1..p4      what the console page shows
@@ -71,15 +75,17 @@ const KEYS: Record<string, { field: keyof Link; max: number }> = {
   latency: { field: 'latencyMs', max: 10_000 },
   jitter: { field: 'jitterMs', max: 5_000 },
   loss: { field: 'lossPct', max: 100 },
+  burst: { field: 'burst', max: 100 },
   bw: { field: 'bandwidthKbps', max: 1_000_000 },
 };
 
 function parseSetting(word: string): [keyof Link, number] {
   const [key = '', raw = ''] = word.split('=');
-  const spec = KEYS[key] ?? fail(`unknown setting "${key}" (latency, jitter, loss, bw)`);
+  const spec = KEYS[key] ?? fail(`unknown setting "${key}" (latency, jitter, loss, burst, bw)`);
   const match = /^(\d+(?:\.\d+)?)(ms|%|k|m)?$/.exec(raw) ?? fail(`bad value in "${word}"`);
   const value = Number(match[1]) * (spec.field === 'bandwidthKbps' && match[2] === 'm' ? 1000 : 1);
   if (value > spec.max) fail(`${key} is at most ${spec.max}`);
+  if (spec.field === 'burst' && value < 1) fail('burst is at least 1 (packets)');
   return [spec.field, value];
 }
 
@@ -90,14 +96,15 @@ function parseNet(words: string[]): Command {
   const patch: Partial<Link> = {};
   for (const word of words.slice(1)) {
     if (word === 'up' || word === 'down') dirs = [word];
-    else if (word === 'stream' || word === 'message') layer = word;
+    else if (word === 'stream' || word === 'message' || word === 'packet') layer = word;
     else {
       const [field, value] = parseSetting(word);
       patch[field] = value;
     }
   }
   if (Object.keys(patch).length === 0) fail('nothing to set, e.g. net p2 latency=100 loss=2');
-  if (layer === 'stream' && patch.lossPct) fail('loss cannot be applied to a TCP stream; use the message layer, or lab/netem.sh for real packet loss');
+  if (layer === 'stream' && patch.lossPct) fail('loss cannot be applied to a TCP stream; use the message layer, or the packet layer (npm run lab:packet) for real packet loss');
+  if (layer !== 'packet' && patch.burst !== undefined) fail('burst belongs to the packet layer');
   return { type: 'net', targets, layer, dirs, patch };
 }
 
@@ -112,6 +119,11 @@ function parseWords(words: string[]): Command {
       const dir = rest[2];
       if (dir !== undefined && dir !== 'up' && dir !== 'down') fail('stall direction is up or down');
       return { type: 'stall', targets: parseTargets(rest[0]), seconds: seconds(rest[1]), dirs: dir ? [dir as Direction] : ['up', 'down'] };
+    }
+    case 'blackout': {
+      const dir = rest[2];
+      if (dir !== undefined && dir !== 'up' && dir !== 'down') fail('blackout direction is up or down');
+      return { type: 'blackout', targets: parseTargets(rest[0]), seconds: seconds(rest[1]), dirs: dir ? [dir as Direction] : ['up', 'down'] };
     }
     case 'drop':
       return { type: 'drop', targets: parseTargets(rest[0]), seconds: seconds(rest[1]) };

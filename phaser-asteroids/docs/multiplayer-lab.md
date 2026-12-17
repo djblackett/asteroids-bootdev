@@ -68,10 +68,11 @@ Targets are `all`, `p1`…`p4`, or a list like `p1,p3`.
 
 | Command | Does |
 | --- | --- |
-| `net <target> [up\|down] [stream] key=value…` | set `latency=<ms>`, `jitter=<ms>`, `loss=<%>`, `bw=<kbit/s or 2m>`; `0` turns one off. Default: both directions, message layer |
+| `net <target> [up\|down] [stream\|packet] key=value…` | set `latency=<ms>`, `jitter=<ms>`, `loss=<%>`, `bw=<kbit/s or 2m>`, and at the packet layer `burst=<packets>`; `0` turns one off. Default: both directions, message layer. `packet` only in the packet lab |
 | `preset <name> <target>` | a named condition from `lab/presets.json` (replaces the target's message-layer settings) |
 | `stall <target> <seconds> [up\|down]` | hold everything, connection left open |
 | `drop <target> <seconds>` | reset the TCP connection and refuse reconnects for that long |
+| `blackout <target> <seconds>` | packet lab only: lose every packet both ways for that long; the connection stays open and TCP backs off |
 | `clear [target]` | back to a clean link |
 | `view split\|server\|p1…p4` | change the console view |
 | `overlay predicted\|authoritative\|rendered\|interp\|all on\|off` | toggle overlays |
@@ -102,16 +103,23 @@ The game runs over WebSocket, which is TCP. That matters for what each setting m
 | --- | --- | --- | --- |
 | **message** (application level) | a WebSocket proxy that handles whole messages | delay, jitter, bandwidth, and *lose* snapshot (`snap`) and input (`in`) messages | happen like this for real: TCP never delivers a stream with a message missing |
 | **stream** (user-space TCP) | a TCP proxy that handles bytes | real delay, throttling and back-pressure, stalls, connection resets | lose packets |
-| **packet** (genuine transport level) | the operating system: `lab/netem.sh` | real packet loss and everything TCP does about it: retransmission, congestion control, head-of-line blocking | be driven from the lab's commands |
+| **packet** (genuine transport level) | netem on a real Linux link, in the packet lab ([multiplayer-packet-lab.md](multiplayer-packet-lab.md)) | real packet loss, bursts and everything TCP does about it: retransmission, timeouts, congestion control, head-of-line blocking | run outside WSL on Windows; it needs the helper installed once |
 
 - Message **loss** asks "what does the game do when an update is simply absent?". That is relevant for a server that skips
   updates under load, or a future unreliable transport. It is *not* what a lossy network does to this game today, which is a
-  pause followed by a burst: approximate that with `stall`, or produce it for real with netem.
+  pause followed by a burst: approximate that with `stall`, or produce it for real in the packet lab.
 - Jitter never reorders: a late item holds back those behind it, as TCP does.
 - Only `snap` and `in` are ever lost. Everything else in the protocol is delayed but always delivered.
 - Byte counts are TCP payload (WebSocket framing included, TCP/IP headers not).
 
-### Real packet loss with netem (Linux)
+### Real packet loss
+
+Use the packet lab: `npm run lab:packet` ([multiplayer-packet-lab.md](multiplayer-packet-lab.md)). It runs this lab in a network
+namespace in WSL, applies netem per player and direction where packets arrive, and adds what the kernel saw to every report.
+
+`lab/netem.sh` is the older, quicker tool for a plain Linux machine. It places netem on the sending side of `lo`, where Linux
+hands it TCP super-packets of up to 64 KiB, so a configured loss is drawn per write rather than per packet and loses far fewer
+packets than asked (measured: 0.03 % of segments at 1 %). Use it for delay and bandwidth only.
 
 ```bash
 sudo lab/netem.sh apply p2 delay=60 jitter=20 loss=2
@@ -123,9 +131,7 @@ Run it on the machine running the lab (Linux, or with the lab and browser both i
 when it was on. On Windows alone, a packet-level tool such as [clumsy](https://jagt.github.io/clumsy/) can filter a player's
 port (`tcp.DstPort == 9102 or tcp.SrcPort == 9102`).
 
-`netem.sh` has been checked in a throwaway network namespace in WSL, with echo servers on the player ports: delay and rate
-applied to the chosen ports only, and `clear` removed them. It has not been run under a live lab, and packet loss was not
-exercised. The clumsy filter above has not been tried.
+The clumsy filter above has not been tried.
 
 ## Tours
 
@@ -142,6 +148,16 @@ commands, runs `events` at their times, and is measured separately.
 | `combat` | versus: stalls and a cut while every ship is shooting | 2 min |
 | `prediction` | one player at a time: upload-only, download-only and two-way stalls of 2 and 5 to 6 s, a bad upload, uneven delay, then everyone | 3 min |
 | `interpolation` | P1's download uneven, bad, hiccuping and stalled; others' upload hiccups and a stall (stop-and-hurry ships); everyone's download uneven. Read P1's columns | 2.5 min |
+| `floor` | a clean network six times: what this machine measures when nothing is wrong | 2 min |
+| `release-ladder-<layer>` | round trips of 40 to 220 ms, jitter of 15 and 30 ms, loss of 0.5 to 5 % and in bursts, everyone alike | 5.5 min |
+| `release-profiles-<layer>` | home Wi-Fi healthy and busy, 4G good and on the move, a far server, a congested line, short dropouts | 4 min |
+| `release-stress-<layer>` | 250±120 ms with 10 % loss, a half-second round trip, 10 % loss, too little bandwidth, a 5 s outage | 2.5 min |
+| `packet-smoke` | packet lab only: one loss step and one blackout, to see the layer work | 1 min |
+| `censor-check-<layer>` | only P1 impaired (loss, bursts, jitter, an outage): does a condition make its own browser pause? | 2.2 min |
+
+The release tours come once per layer: `packet` (packet lab only), `message` and `stream`. A step a layer cannot make is reduced
+to what it can (the stream layer loses nothing; the message layer has no bursts), and an outage is a `blackout` at the packet
+layer and a `stall` elsewhere. `node lab/packet/summarize.mjs --compact <reports>` puts the layers side by side.
 
 `predict`, `inputs` and `interp` may also be tour steps, but a tour meant for comparing strategies should leave them to the
 command line, which sets them before any client joins and names the report after them:
@@ -203,9 +219,17 @@ when stall handling was fixed is in [multiplayer-recovery.md](multiplayer-recove
 
 ### Trusting the numbers
 
-- **The machine must be quiet.** Five WebGL pages, a server and two proxies share it. Each step records the server's tick rate
-  and the longest freeze of the lab's own process; a step is marked **DISTURBED** if the server fell under 58 Hz or anything
-  froze for 100 ms. Do not use disturbed steps as a baseline. Games, backups and builds are enough to cause it.
+- **The machine must be quiet.** Five WebGL pages, a server and two proxies share it. Each step records the server's tick rate,
+  the longest freeze of the lab's own process, and every pause of the browser or of anything between the lab and it: the lab's
+  clock message, sent every 50 ms on a channel that is never impaired, arriving 60 ms or more late, or the page being hidden.
+  The half-second samples around such a pause (the one it arrived in, the one before, the two after) are left out, and the
+  report says what share was. A step is marked **DISTURBED** if more than a quarter of any page's samples were left out, a page
+  drew almost nothing, the lab's process froze for 100 ms, or the server fell under 58 Hz. Do not use disturbed steps as a
+  baseline. Games, backups, builds and other heavy work in WSL are enough to cause it. Reports made before 2026-12-17 used a
+  250 ms clock and marked a whole step for one pause of 100 ms.
+- **Headless Chrome on Windows pauses.** Every page at once, for 0.2 to 1.4 s, several times a minute, on an idle machine; a
+  shown window does not. In a clean six-step `floor` run headless, four steps were disturbed for that reason. Use `--headed` for figures you mean
+  to trust (the packet lab does so by default).
 - Compare runs made the same way (headless or headed, same machine, same GPU).
 - On Windows the lab keeps one CPU core busy so that its delays and the server's ticks are accurate to about a millisecond, as on
   a Linux server. A production server on Windows would tick in pairs about every 31 ms instead.
@@ -257,5 +281,6 @@ lab/shared/     conditions, commands, measurements, page messages
 lab/server/     shaper, proxies, network, controller, tours, recorder, hub, CLI
 lab/web/        console page, lab client (autopilot, probe, overlays), server view
 lab/sim/        offline lab: simulated links and clock, scenarios, matrix report
-lab/scenarios/  tours            lab/presets.json   named conditions            lab/netem.sh   packet-level tool
+lab/packet/     packet lab: root helper, installer, run script, edge relay, probe, validation, capture, layer summary
+lab/scenarios/  tours            lab/presets.json   named conditions            lab/netem.sh   older packet-level tool
 ```

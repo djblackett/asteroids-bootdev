@@ -7,6 +7,7 @@
  *   npm run lab:tour -- normal unstable  headless measurement runs, one fresh stack each, then exit
  *   npm run lab:tour                     every tour
  *   npm run lab -- --compare a.json b.json
+ *   npm run lab:packet [-- --run-tours release-ladder-packet ...]   the same, inside the packet lab (docs/multiplayer-packet-lab.md)
  *
  * Both modes take --prediction <strategy> (every client; default bounded), --input-policy trim|catchup (the server; default
  * catchup) and --interpolation <strategy> (every client; default hybrid). `--prediction legacy --input-policy trim` is the
@@ -26,6 +27,7 @@ import { HELP } from '../shared/commands';
 import { VIEWPORT, openBrowser, type LabBrowser } from './browser';
 import { compareMarkdown, type Report } from './recorder';
 import { loadScenarios, startStack, type Stack } from './stack';
+import type { Tour } from './tours';
 
 // Built to dist-lab/node/main.js, two levels below the package.
 const root = resolve(fileURLToPath(import.meta.url), '..', '..', '..');
@@ -38,7 +40,17 @@ const value = (name: string): string | undefined => {
 };
 
 /** Flags that take a value: their values are not tour names. */
-const VALUED = new Set(['--prediction', '--input-policy', '--interpolation', '--tour', '--seed', '--mode', '--port', '--proxy-port']);
+const VALUED = new Set(['--prediction', '--input-policy', '--interpolation', '--tour', '--seed', '--mode', '--port', '--proxy-port', '--public-host']);
+
+/**
+ * The packet lab: run by lab/packet/run.sh inside the helper's namespace. The console listens on the control link and each
+ * player's port on that player's own link, on the fixed ports the edge relay forwards from `--public-host` (WSL's own address).
+ * Binding the namespace's own addresses, never 0.0.0.0, keeps WSL's localhost forwarding from tracking these ports.
+ */
+const PACKET = flag('packet');
+const packetOptions = PACKET
+  ? { packet: true, bindHost: '10.231.0.2', playerHosts: ['10.231.1.2', '10.231.2.2', '10.231.3.2', '10.231.4.2'], hubPort: 8899, proxyPort: 9101, ...(value('public-host') ? { publicHost: value('public-host') as string } : {}) }
+  : {};
 const positional = (): string[] => args.filter((a, i) => !a.startsWith('--') && !VALUED.has(args[i - 1] ?? ''));
 
 /** Sets the prediction and interpolation strategies and input policy the command line asked for, before any client joins. Returns their names. */
@@ -101,32 +113,62 @@ async function waitForFlight(stack: Stack, timeoutMs = 60_000): Promise<void> {
     if (flying) return;
     await sleep(250);
   }
-  throw new Error(`the four clients did not all get flying within ${timeoutMs / 1000} s`);
+  const seen = (['p1', 'p2', 'p3', 'p4'] as const)
+    .map((p) => {
+      const d = stack.lab.diagnostics(p);
+      return `${p} ${d.connected ? 'connected' : 'not connected'}, ${d.fps} fps, snapshot age ${d.snapshotAgeMs} ms`;
+    })
+    .join('; ');
+  throw new FlightError(`the four clients did not all get flying within ${timeoutMs / 1000} s (${seen})`);
 }
+
+/** A browser that never got going: worth starting again, unlike a failure during the tour. */
+class FlightError extends Error {}
 
 async function runTours(names: string[]): Promise<void> {
   const { tours } = loadScenarios(root);
-  const selected = names.length && !names.includes('all') ? names : [...tours.keys()];
-  for (const name of selected) if (!tours.has(name)) throw new Error(`no tour "${name}" (${[...tours.keys()].join(', ')})`);
+  // Outside the packet lab, "all" means the tours that can run here.
+  const runnable = [...tours.keys()].filter((name) => PACKET || tours.get(name)?.requires !== 'packet');
+  const selected = names.length && !names.includes('all') ? names : runnable;
+  for (const name of selected) {
+    if (!tours.has(name)) throw new Error(`no tour "${name}" (${runnable.join(', ')})`);
+    if (!runnable.includes(name)) throw new Error(`tour "${name}" impairs real packets: run it with npm run lab:packet`);
+  }
   for (const name of selected) {
     const tour = tours.get(name)!;
-    // A fresh server, network and browser for each, so one tour cannot colour the next.
-    const stack = await startStack({ root, seed: tour.seed, mode: tour.mode, mortal: flag('mortal'), log: (line) => console.log(line) });
-    let browser: LabBrowser | null = null;
-    try {
-      describeEnvironment(stack, tour.seed, tour.mode);
-      const { prediction, inputPolicy, interpolation } = configure(stack);
-      browser = launch(stack, !flag('headed'));
-      await waitForFlight(stack);
-      // Let a new browser finish starting up (shaders, caches, its own housekeeping) before anything is measured.
-      await sleep(WARMUP_MS);
-      await stack.lab.startTour(tour);
-      console.log(`report: ${stack.writeReport(`${tour.name}-${prediction}-${inputPolicy}-${interpolation}`)}`);
-    } finally {
-      stack.lab.dispose();
-      await browser?.close();
-      await stack.close();
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await runTour(tour);
+        break;
+      } catch (error) {
+        // A shown Chrome window started from WSL now and then never draws a frame. Start again from nothing: the same stack
+        // would still hold the first browser's seats.
+        if (!(error instanceof FlightError) || attempt >= 3) throw error;
+        console.log(`${(error as Error).message}: starting ${tour.name} again (attempt ${attempt + 1} of 3)`);
+      }
     }
+  }
+}
+
+async function runTour(tour: Tour): Promise<void> {
+  // A fresh server, network and browser for each, so one tour cannot colour the next.
+  const stack = await startStack({ root, seed: tour.seed, mode: tour.mode, mortal: flag('mortal'), log: (line) => console.log(line), ...packetOptions });
+  let browser: LabBrowser | null = null;
+  try {
+    describeEnvironment(stack, tour.seed, tour.mode);
+    const { prediction, inputPolicy, interpolation } = configure(stack);
+    // Headless Chrome under Windows stalls every page at once, for 0.2–1.4 s at a time (seen in both labs); a shown window does
+    // not. The packet lab measures with windows unless told otherwise, so its reports are of the network.
+    browser = launch(stack, PACKET ? flag('headless') : !flag('headed'));
+    await waitForFlight(stack);
+    // Let a new browser finish starting up (shaders, caches, its own housekeeping) before anything is measured.
+    await sleep(WARMUP_MS);
+    await stack.lab.startTour(tour);
+    console.log(`report: ${stack.writeReport(`${tour.name}-${prediction}-${inputPolicy}-${interpolation}`)}`);
+  } finally {
+    stack.lab.dispose();
+    await browser?.close();
+    await stack.close();
   }
 }
 
@@ -142,7 +184,7 @@ async function interactive(): Promise<void> {
     process.stdout.write(`\r\x1b[K${line}\n`);
     prompt.prompt(true);
   };
-  const stack = await startStack({ root, seed, mode, mortal: flag('mortal'), hubPort: Number(value('port') ?? 8899), proxyPort: Number(value('proxy-port') ?? 9101), log: print });
+  const stack = await startStack({ root, seed, mode, mortal: flag('mortal'), hubPort: Number(value('port') ?? 8899), proxyPort: Number(value('proxy-port') ?? 9101), log: print, ...packetOptions });
   describeEnvironment(stack, seed, mode);
   configure(stack);
   print(`Lab console: ${stack.hubUrl}`);

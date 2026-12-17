@@ -12,7 +12,7 @@ import { HELP, parseCommand, type Command, type OverlayKind, type View } from '.
 import { stats, type ClientSample } from '../shared/measure';
 import { PLAYER_NAMES, type Diagnostics, type LabState, type Notice, type PageRole, type ToPage } from '../shared/messages';
 import type { Network } from './network';
-import { LONG_FRAME_MS, Recorder } from './recorder';
+import { CLOCK_EVERY_TICKS, LONG_FRAME_MS, Recorder } from './recorder';
 import { SeatWatch, type SeatView } from './seats';
 import { realClock, type Clock } from './shaper';
 import { TourRunner, expandPreset, type Presets, type Tour, type TourStep } from './tours';
@@ -105,7 +105,7 @@ export class Lab {
     try {
       const reply = this.apply(parsed.command);
       // A change typed by hand is its own stretch of measurement; a tour's events are part of the step they happen in.
-      if (source === 'user' && ['net', 'preset', 'stall', 'drop', 'clear'].includes(parsed.command.type)) {
+      if (source === 'user' && ['net', 'preset', 'stall', 'blackout', 'drop', 'clear'].includes(parsed.command.type)) {
         this.recorder.begin(`${this.runner.tour ? `${this.currentStep()?.title} + ` : ''}${line.trim()}`, summaryText(this.options.network.conditions), 1);
       }
       if (source === 'user') this.options.log(`> ${line.trim()}`);
@@ -120,6 +120,7 @@ export class Lab {
     switch (command.type) {
       case 'net':
       case 'stall':
+      case 'blackout':
       case 'drop':
       case 'clear':
         network.apply(command);
@@ -298,6 +299,10 @@ export class Lab {
   // --- measurements --------------------------------------------------------------------------------------------------------------------
 
   onSample(player: PlayerKey, sample: ClientSample): void {
+    // Every page shares one window, so P1 speaks for all of them.
+    if (player === 'p1' && (sample.hiddenMs ?? 0) >= 1000) {
+      this.options.log(`The lab window was hidden for ${(sample.hiddenMs / 1000).toFixed(1)} s and drew nothing: keep it open (it may be covered, not minimized). Its samples are left out, and a step that lost more than a quarter of them is marked DISTURBED.`);
+    }
     this.recorder.addSample(player, sample);
     const now = this.clock.now();
     const list = this.recent[player];
@@ -341,7 +346,8 @@ export class Lab {
       if (strikes === 10 || strikes === 25) this.recorder.addEvent(p, `server has ${strikes} strikes against this connection (rate limit or bad messages)`);
     }
 
-    if (this.ticks % 15 === 0) {
+    // Often enough that a pause of the browser, or of anything between the lab and it, shows (recorder.ts CLOCK_INTERVAL_MS).
+    if (this.ticks % CLOCK_EVERY_TICKS === 0) {
       const clock: ToPage = {
         t: 'clock',
         tick: room?.tickCount ?? 0,
