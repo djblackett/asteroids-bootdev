@@ -3,7 +3,8 @@
  * measurements and the server's truth arrive whatever is being done to the game traffic.
  */
 import type { WorldSnapshot } from '../../src/net/snapshotCodec';
-import type { RoomMode } from '../../src/net/protocol';
+import type { PredictionStrategyName } from '../../src/net/client/prediction';
+import type { InputPolicy, RoomMode } from '../../src/net/protocol';
 import type { Conditions, PlayerKey } from './conditions';
 import type { OverlayKind, View } from './commands';
 import type { ClientSample } from './measure';
@@ -35,6 +36,9 @@ export interface LabState {
   view: View;
   overlays: Record<OverlayKind, boolean>;
   bots: Record<PlayerKey, boolean>;
+  /** Each client's prediction strategy, and the server's late-command policy. */
+  prediction: Record<PlayerKey, PredictionStrategyName>;
+  inputPolicy: InputPolicy;
   tour: { name: string; title: string; step: number; steps: number; stepTitle: string; secondsLeft: number } | null;
   tours: Array<{ name: string; title: string }>;
 }

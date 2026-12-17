@@ -8,14 +8,15 @@ const root = resolve(__dirname, '..', '..');
 describe('scenario files', () => {
   it('all load, with every command valid', () => {
     const { tours, presets } = loadScenarios(root);
-    expect([...tours.keys()].sort()).toEqual(['combat', 'degraded', 'normal', 'recovery', 'stalls', 'unstable']);
+    expect([...tours.keys()].sort()).toEqual(['combat', 'degraded', 'normal', 'prediction', 'recovery', 'stalls', 'unstable']);
     expect(Object.keys(presets)).toContain('broadband');
   });
 
   it('refuses a tour with a mistake before any of it runs', () => {
     const tour = (step: Partial<TourStep>) => ({ name: 'x', steps: [{ title: 't', seconds: 5, ...step }] });
     expect(() => loadTour(tour({ set: ['net p1 latency=oops'] }), {})).toThrow(/latency/);
-    expect(() => loadTour(tour({ set: ['view p1'] }), {})).toThrow(/network commands/);
+    expect(() => loadTour(tour({ set: ['view p1'] }), {})).toThrow(/belong in a tour/);
+    expect(() => loadTour(tour({ set: ['predict all legacy', 'inputs trim'] }), {})).not.toThrow();
     expect(() => loadTour(tour({ set: ['preset nope all'] }), {})).toThrow(/nope/);
     expect(() => loadTour(tour({ events: [{ at: 9, do: 'clear' }] }), {})).toThrow(/outside/);
   });

@@ -33,7 +33,7 @@ describe('commands', () => {
   });
 
   it('rejects mistakes with a reason', () => {
-    for (const line of ['', 'fly', 'net', 'net p5 latency=1', 'net p1 speed=3', 'net p1 latency=-4', 'net p1 loss=101', 'net p1', 'stall p1', 'stall p1 2 sideways', 'drop p1 0', 'view p9', 'overlay ghosts on', 'bot p1 maybe', 'tour run']) {
+    for (const line of ['', 'fly', 'net', 'net p5 latency=1', 'net p1 speed=3', 'net p1 latency=-4', 'net p1 loss=101', 'net p1', 'stall p1', 'stall p1 2 sideways', 'drop p1 0', 'view p9', 'overlay ghosts on', 'bot p1 maybe', 'tour run', 'predict p1', 'predict p1 psychic', 'inputs', 'inputs drop']) {
       expect(error(line), line).toBeTruthy();
     }
   });
@@ -44,6 +44,12 @@ describe('commands', () => {
     expect(command('clear')).toMatchObject({ targets: ['p1', 'p2', 'p3', 'p4'] });
     expect(command('overlay off')).toMatchObject({ on: false });
     expect(command('mark netem 2% loss on p1')).toEqual({ type: 'mark', text: 'netem 2% loss on p1' });
+  });
+
+  it('switches prediction per client and the server input policy', () => {
+    expect(command('predict p1,p2 legacy')).toEqual({ type: 'predict', targets: ['p1', 'p2'], strategy: 'legacy' });
+    expect(command('predict all bounded')).toMatchObject({ targets: ['p1', 'p2', 'p3', 'p4'], strategy: 'bounded' });
+    expect(command('inputs trim')).toEqual({ type: 'inputs', policy: 'trim' });
   });
 });
 

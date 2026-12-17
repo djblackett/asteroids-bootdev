@@ -6,7 +6,7 @@
  * Nothing here may import Node or Phaser: the server core (src/net/server) and the client (src/net/client) both use it.
  */
 import type { SimEvent } from '../core/game';
-import type { PlayerInput, PlayerState, SteerRequest } from '../core/player';
+import { NO_INPUT, type PlayerInput, type PlayerState, type SteerRequest } from '../core/player';
 import { FIXED_TICK_RATE } from '../replay/constants';
 
 export const PROTOCOL_VERSION = 1;
@@ -17,6 +17,51 @@ export const SERVER_TICK_RATE = FIXED_TICK_RATE;
 export const SNAPSHOT_EVERY_TICKS = 2;
 /** Client input commands are sent in batches of this many ticks (one message every 33 ms at 60 Hz). */
 export const INPUT_BATCH_TICKS = 2;
+/**
+ * The server's input queue. Beyond `SERVER_MAX_QUEUED_INPUTS` waiting commands (100 ms: a fast clock, or a burst after a stall)
+ * it keeps only the newest `SERVER_QUEUE_TRIM_TO`: the rest are discarded unplayed, and `ack` moves past them.
+ */
+export const SERVER_MAX_QUEUED_INPUTS = 6;
+export const SERVER_QUEUE_TRIM_TO = 2;
+/**
+ * A ship whose queue is empty repeats its last command for this many ticks, then gets no input at all. The snapshot's `idle`
+ * says how many ticks that has been going on, so a client can predict what the server is doing without it.
+ */
+export const SERVER_INPUT_STARVE_TICKS = 15;
+
+/**
+ * What the server does when a client's commands arrive late (see docs/multiplayer-prediction.md).
+ *
+ * - `trim`: a starved ship repeats its last command (then none, from `SERVER_INPUT_STARVE_TICKS`); a queue that grows past
+ *   `SERVER_MAX_QUEUED_INPUTS` keeps only the newest `SERVER_QUEUE_TRIM_TO`. Late commands are often discarded.
+ * - `catchup`: a starved ship gets no command (it waits), and the ticks it missed are owed: while it is owed some and has commands
+ *   waiting, it takes two in one tick. At most `CATCHUP_MAX_DEBT` ticks are owed; a backlog deeper than that is stale and trimmed
+ *   as above. The ship follows exactly the commands the client sent, a little late; it can never move more than they say.
+ */
+export type InputPolicy = 'trim' | 'catchup';
+export const INPUT_POLICIES: readonly InputPolicy[] = ['trim', 'catchup'];
+export const DEFAULT_INPUT_POLICY: InputPolicy = 'catchup';
+export const CATCHUP_MAX_DEBT = 24;
+/**
+ * `catchup` takes a second command only while more than this many would still be waiting: the queue's normal cushion is left
+ * alone, so a link that is merely uneven does not have it drained into the next starved tick.
+ */
+export const CATCHUP_CUSHION = 2;
+
+/** The deepest queue the server keeps for a member owed `debt` ticks; beyond it the queue is trimmed. */
+export function inputQueueLimit(policy: InputPolicy, debt: number): number {
+  return policy === 'catchup' ? SERVER_MAX_QUEUED_INPUTS + Math.min(debt, CATCHUP_MAX_DEBT) : SERVER_MAX_QUEUED_INPUTS;
+}
+
+/** Ticks a ship can go without a command before the ones it missed will be thrown away when they arrive. */
+export function inputExpiryTicks(policy: InputPolicy): number {
+  return policy === 'catchup' ? CATCHUP_MAX_DEBT : SERVER_MAX_QUEUED_INPUTS;
+}
+
+/** The command a starved ship gets on its `n`th tick without one (counting from 1), given the last one it had. */
+export function idleCommand(policy: InputPolicy, n: number, last: PlayerInput): PlayerInput {
+  return policy === 'trim' && n <= SERVER_INPUT_STARVE_TICKS ? last : NO_INPUT;
+}
 /** At most this many input commands in one `in` message (a client catching up after a stall). */
 export const MAX_COMMANDS_PER_MESSAGE = 8;
 /** Larger frames are refused by the transport before any parsing. */
@@ -116,6 +161,8 @@ export interface RoomInfo {
   members: MemberInfo[];
   maxPlayers: number;
   lastResult: RoundResult | null;
+  /** How the room treats late commands. Absent from older servers, which `trim`. */
+  inputPolicy?: InputPolicy;
 }
 
 export interface RoomSummary {
@@ -173,8 +220,13 @@ export interface SnapshotMessage {
   /** Server tick this state belongs to (after that tick was simulated). */
   tick: number;
   round: number;
-  /** Highest input sequence number of yours the server has applied (-1: none yet this round). */
+  /** Highest input sequence number of yours the server has applied or discarded (-1: none yet this round). */
   ack: number;
+  /**
+   * Ticks your ship has been simulated since the server last had a command of yours to apply: 0 while your input keeps up.
+   * Those ticks repeated the last command, and from `SERVER_INPUT_STARVE_TICKS` on used none. Absent from older servers.
+   */
+  idle?: number;
   /** Your ship's full state for prediction and the HUD; null while you have no ship. */
   me: PlayerState | null;
   over: boolean;

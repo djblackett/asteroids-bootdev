@@ -66,6 +66,14 @@ export interface PlayerReport {
   predictionErrorMaxPx: number | null;
   reconcileP95Px: number | null;
   reconcileMaxPx: number | null;
+  correctionsPerMin: number | null;
+  correctionP95Px: number | null;
+  correctionMaxPx: number | null;
+  snaps: number;
+  snapMaxPx: number | null;
+  /** Share of flying frames with the controls held, and the longest hold (ms). */
+  heldPct: number | null;
+  holdMaxMs: number | null;
   ownJumpsPerMin: number | null;
   remoteJumpsPerMin: number | null;
   worldJumpsPerMin: number | null;
@@ -147,10 +155,12 @@ export class Recorder {
     const into = this.measuring(player);
     if (!into) return;
     const to = into.samples;
-    for (const key of ['frameMs', 'snapshotAgeMs', 'bufferMs', 'predictionErrorPx', 'reconcilePx', 'ownJumpsPx', 'remoteJumpsPx', 'worldJumpsPx', 'snapshotGapMs'] as const) {
-      for (const v of sample[key]) to[key].push(v);
+    for (const key of ['frameMs', 'snapshotAgeMs', 'bufferMs', 'predictionErrorPx', 'reconcilePx', 'correctionPx', 'snapPx', 'holdMs', 'ownJumpsPx', 'remoteJumpsPx', 'worldJumpsPx', 'snapshotGapMs'] as const) {
+      for (const v of sample[key] ?? []) to[key].push(v);
     }
     to.snapshots += sample.snapshots;
+    to.flyingFrames += sample.flyingFrames ?? 0;
+    to.heldFrames += sample.heldFrames ?? 0;
     if (sample.rttMs !== null) into.rtt.push(sample.rttMs);
   }
 
@@ -211,6 +221,13 @@ export class Recorder {
           predictionErrorMaxPx: round(pred?.max, 2),
           reconcileP95Px: round(rec?.p95, 2),
           reconcileMaxPx: round(rec?.max, 2),
+          correctionsPerMin: round(rate(s.correctionPx)),
+          correctionP95Px: round(stats(s.correctionPx)?.p95),
+          correctionMaxPx: round(s.correctionPx.length ? Math.max(...s.correctionPx) : drawnMinutes > 0 ? 0 : null),
+          snaps: s.snapPx.length,
+          snapMaxPx: round(s.snapPx.length ? Math.max(...s.snapPx) : drawnMinutes > 0 ? 0 : null),
+          heldPct: round(s.flyingFrames ? (100 * s.heldFrames) / s.flyingFrames : null),
+          holdMaxMs: s.holdMs.length ? Math.round(Math.max(...s.holdMs)) : drawnMinutes > 0 ? 0 : null,
           ownJumpsPerMin: round(rate(s.ownJumpsPx)),
           remoteJumpsPerMin: round(rate(s.remoteJumpsPx)),
           worldJumpsPerMin: round(rate(s.worldJumpsPx)),
@@ -246,8 +263,12 @@ const COLUMNS: Array<[keyof PlayerReport, string]> = [
   ['snapshotAgeP95Ms', 'snap age p95 ms'],
   ['starvedPct', 'buffer starved %'],
   ['predictionErrorP95Px', 'pred err p95 px'],
-  ['reconcileP95Px', 'reconcile p95 px'],
-  ['reconcileMaxPx', 'reconcile max px'],
+  ['correctionsPerMin', 'corrections /min'],
+  ['correctionMaxPx', 'correction max px'],
+  ['snaps', 'snaps'],
+  ['snapMaxPx', 'snap max px'],
+  ['heldPct', 'held %'],
+  ['holdMaxMs', 'longest hold ms'],
   ['ownJumpsPerMin', 'own jumps /min'],
   ['remoteJumpsPerMin', 'remote jumps /min'],
   ['worldJumpsPerMin', 'world jumps /min'],

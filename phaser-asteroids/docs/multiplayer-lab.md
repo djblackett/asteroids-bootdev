@@ -74,6 +74,8 @@ Targets are `all`, `p1`…`p4`, or a list like `p1,p3`.
 | `view split\|server\|p1…p4` | change the console view |
 | `overlay predicted\|authoritative\|rendered\|all on\|off` | toggle overlays |
 | `bot <target> on\|off` | off: click that client's view and fly it yourself |
+| `predict <target> legacy\|bounded\|neutral\|expiry\|smoothed` | that client's prediction strategy, at once ([multiplayer-prediction.md](multiplayer-prediction.md)) |
+| `inputs catchup\|trim` | the server's handling of late commands, in every room, at once |
 | `tour list`, `tour run <name>`, `tour stop` | scripted tours |
 | `mark <text>` | note something in the log and report |
 | `status`, `stats`, `report` | current state; a live table; write what has been measured |
@@ -135,6 +137,17 @@ commands, runs `events` at their times, and is measured separately.
 | `recovery` | cuts of 3, 10 and 20 s; stalls of 2 and 5 s | 2.5 min |
 | `stalls` | stalls of 2, 5, 10 and 20 s, one direction only, and five in a row | 4 min |
 | `combat` | versus: stalls and a cut while every ship is shooting | 2 min |
+| `prediction` | one player at a time: upload-only, download-only and two-way stalls of 2 and 5 to 6 s, a bad upload, uneven delay, then everyone | 3 min |
+
+`predict` and `inputs` may also be tour steps, but a tour meant for comparing strategies should leave them to the command line,
+which sets them before any client joins and names the report after them:
+
+```bash
+npm run lab:tour -- prediction --prediction legacy --input-policy trim     # report: <time>-prediction-legacy-trim
+npm run lab:tour -- prediction --prediction bounded --input-policy catchup
+```
+
+In the console page each client's label shows its strategy, and the conditions panel shows the server's policy.
 
 ```json
 {
@@ -164,11 +177,13 @@ small difference.
 | snap age | at each drawn frame, the server's tick now minus the newest snapshot's tick: how stale the newest information is |
 | buffer / starved % | snapshot time still ahead of the interpolation point; negative means it ran dry and things freeze |
 | pred err | where this client said its ship would be after input *N*, against where the server put it after input *N* |
-| reconcile | how far the predicted position moved when a snapshot was applied |
+| corrections /min, correction max | snapshots that moved the predicted ship by more than 0.5 px, not counting a hit or a respawn, and the largest. The largest is a **measurement**: what happened in that step, not a bound. The calculated worst case is in [multiplayer-prediction.md](multiplayer-prediction.md#measured-and-estimated-worst-cases) |
+| snaps, snap max | corrections drawn at once instead of blended (over 120 px with `bounded`, 60 px with `legacy`) |
+| held %, longest hold | frames in flight on which the controls did not drive the ship (prediction `starved` or `blind`), and the longest such spell |
 | own / remote / world jumps per minute | drawn movement a ship cannot make (more than top speed × 1.25 × movement time + 8 px), or an asteroid departing from its own velocity by more than 8 px. Movement time is the frame time, except for your own ship, which advances in whole 60 Hz ticks and is judged by the ticks it ran that frame. Respawns and new objects are not counted |
 | rtt | the game's own ping, so it includes message-layer delay. The game smooths it over about 10 s, so a step's first seconds still carry the previous step's value |
 | down / up kbit/s | bytes on that player's TCP connection |
-| server input queue, starved ticks | inputs waiting at the server (mean, and the most); ticks on which the server had none and repeated the last |
+| input queue max, server starved % | the most inputs waiting at the server; ticks on which it had none (it waits under `catchup`, repeats the last under `trim`) |
 
 A step's event list also follows each player's seat: `connection lost` and `resumed its seat` with the ship, score and lives it
 had then, `rejoined in a new seat`, `server removed the seat`, and `DUPLICATE` when one name holds two seats.
@@ -188,14 +203,35 @@ when stall handling was fixed is in [multiplayer-recovery.md](multiplayer-recove
 - Countdown and results screens are shortened to 1 s and 2 s to keep ships in the air.
 - The lab's measurement channel and the server view are never impaired.
 
+## Offline lab
+
+`npm run lab:sim` runs the real server, rooms, `OnlineGame` and predictor with four autopilot clients, in one process, on a
+simulated clock, over scripted links: latency, jitter that never reorders a TCP stream, and stalls in either direction. A 48 s run
+takes about half a second and the same seed always gives the same figures, so it is the place to compare strategies over many seeds;
+the browser lab is where to confirm the result with real timing.
+
+```bash
+npm run lab:sim                                                   # every scenario, the standard variants, seeds 1-5
+npm run lab:sim -- --scenarios up-stalls,stalls --variants legacy/trim,bounded/catchup --seeds 1-10
+```
+
+Scenarios are in `lab/sim/scenarios.ts`; results go to `lab/results/<time>-sim/report.{md,json}`. Besides the browser lab's
+figures it measures the **screen error**: where the ship was drawn after input *N* against where the server put it when it
+applied or discarded *N*, which is what the player was misled by. Smoothing that only hides an error makes this larger, not smaller.
+
+In the offline tables a figure is the mean over the seeds, with the range in brackets. The **max** columns (correction max, snap
+max, jump max, screen err max, recovery max) are different: each cell is the largest value seen in any run, then `(mean N)`, the
+mean of every run's own largest. Reading the mean of the maxima as "the largest correction" understates it.
+
 ## Tests
 
 ```bash
 npm run test:lab     # also part of npm test
 ```
 
-Command parsing, the shaper against a hand-turned clock, jump detection, the autopilot, every scenario file, reports, and real
-clients against the real server through both proxies.
+Command parsing, the shaper against a hand-turned clock, jump detection, the autopilot, every scenario file, reports, real
+clients against the real server through both proxies, and the offline lab (deterministic, and the recommended prediction ahead of
+the old one in the standard stall scenarios).
 
 ## Layout
 
@@ -203,5 +239,6 @@ clients against the real server through both proxies.
 lab/shared/     conditions, commands, measurements, page messages
 lab/server/     shaper, proxies, network, controller, tours, recorder, hub, CLI
 lab/web/        console page, lab client (autopilot, probe, overlays), server view
+lab/sim/        offline lab: simulated links and clock, scenarios, matrix report
 lab/scenarios/  tours            lab/presets.json   named conditions            lab/netem.sh   packet-level tool
 ```

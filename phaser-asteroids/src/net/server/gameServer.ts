@@ -7,6 +7,7 @@ import {
   SNAPSHOT_EVERY_TICKS,
   parseClientMessage,
   type ClientMessage,
+  type InputPolicy,
   type ErrorCode,
   type ServerMessage,
 } from '../protocol';
@@ -48,6 +49,8 @@ export interface ServerOptions {
   timing: Partial<RoomTiming>;
   /** Seeds round simulations (tests only). */
   seed?: number;
+  /** How rooms handle late commands (default `catchup`; see `InputPolicy`). */
+  inputPolicy?: InputPolicy;
   /** Source of randomness for room codes and identities. Default: `crypto.getRandomValues`. */
   randomBytes?: (n: number) => Uint8Array;
   log?: (line: string) => void;
@@ -375,6 +378,7 @@ export class GameServer {
       mode,
       public: isPublic,
       timing: this.options.timing,
+      ...(this.options.inputPolicy ? { inputPolicy: this.options.inputPolicy } : {}),
       ...(this.options.seed !== undefined ? { seed: this.options.seed } : {}),
     });
     this.rooms.set(code, room);

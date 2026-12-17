@@ -18,6 +18,7 @@ import { readPlayerInputs } from '../input/playerInputs';
 import type { TouchControls } from '../input/touchControls';
 import { ConnectionError, NetConnection } from '../net/client/connection';
 import { OnlineGame, type OnlineFrame } from '../net/client/onlineGame';
+import { isPredictionStrategy, type PredictionMode, type PredictionStrategyName } from '../net/client/prediction';
 import { inviteLink, multiplayerUrl } from '../net/client/serverUrl';
 import { SERVER_TICK_RATE, normalizeRoomCode, type ServerMessage } from '../net/protocol';
 import { nativeBack } from '../platform/nativeBack';
@@ -34,6 +35,13 @@ import { SCENE_ONLINE, SCENE_START } from './keys';
 const TOKEN_KEY = 'asteroids.onlineSeat';
 const FEED_LINES = 5;
 const FEED_MS = 6000;
+/** The link warning stays up this long after the controls come back (ms), so a flickering link reads as one warning. */
+const LINK_WARNING_LINGER_MS = 600;
+const LINK_WARNING_COLOR = 0xffb040;
+const LINK_WARNINGS: Record<Exclude<PredictionMode, 'live'>, string> = {
+  starved: 'CONNECTION UNSTABLE · YOUR CONTROLS ARE NOT REACHING THE SERVER',
+  blind: 'CONNECTION UNSTABLE · NO UPDATES FROM THE SERVER · CONTROLS PAUSED',
+};
 
 interface FeedLine {
   text: string;
@@ -64,6 +72,11 @@ export class OnlineScene extends Phaser.Scene {
   private starfield!: Starfield;
   private starGfx!: Phaser.GameObjects.Graphics;
   private worldGfx!: Phaser.GameObjects.Graphics;
+  private linkGfx!: Phaser.GameObjects.Graphics;
+  private linkText!: CachedText;
+  private linkWarning: { mode: Exclude<PredictionMode, 'live'>; at: number } | null = null;
+  /** `?prediction=legacy` (and the other strategy names) for comparing prediction by hand. */
+  private prediction: PredictionStrategyName | undefined;
   private held!: HeldKeys;
   private pads!: GamepadHub;
   private touch!: TouchControls;
@@ -114,6 +127,9 @@ export class OnlineScene extends Phaser.Scene {
     this.leaving = false;
     const params = new URLSearchParams(window.location.search);
     this.wantRoom = normalizeRoomCode(params.get('room') ?? '');
+    const prediction = params.get('prediction') ?? '';
+    this.prediction = isPredictionStrategy(prediction) ? prediction : undefined;
+    this.linkWarning = null;
     const stored = lastNickname();
     this.name = stored && stored !== 'Anonymous' ? stored : '';
   }
@@ -122,6 +138,7 @@ export class OnlineScene extends Phaser.Scene {
     this.starfield = new Starfield(defaultRng);
     this.starGfx = this.add.graphics().setDepth(0);
     this.worldGfx = this.add.graphics().setDepth(1);
+    this.linkGfx = this.add.graphics().setDepth(2);
     this.held = getHeldKeys(this);
     this.pads = getGamepadHub(this);
     this.pads.disarmAll('online scene');
@@ -142,6 +159,8 @@ export class OnlineScene extends Phaser.Scene {
     this.roomText = new CachedText(addText(this, SCREEN_WIDTH / 2, 12, '', { size: 18, color: COLORS.dim, originX: 0.5 }).setDepth(10), COLORS.dim, 18);
     this.centerText = new CachedText(addText(this, SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2 - 20, '', { size: 72, originX: 0.5, originY: 0.5 }).setDepth(12), COLORS.white, 72);
     this.centerSub = new CachedText(addText(this, SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2 + 40, '', { size: 24, color: COLORS.hint, originX: 0.5, originY: 0.5 }).setDepth(12), COLORS.hint, 24);
+    const warningCss = toCss(LINK_WARNING_COLOR);
+    this.linkText = new CachedText(addText(this, SCREEN_WIDTH / 2, 38, '', { size: 18, color: warningCss, originX: 0.5 }).setDepth(11), warningCss, 18);
     for (let i = 0; i < 8; i++) {
       this.board.push(new CachedText(addText(this, SCREEN_WIDTH - 10, 10 + i * 24, '', { size: 18, originX: 1 }).setDepth(10), COLORS.white, 18));
     }
@@ -212,7 +231,7 @@ export class OnlineScene extends Phaser.Scene {
     // A seat this tab still holds is asked for again, so connecting after a lost connection cannot leave two of one player.
     const seat = token ?? seatStorage()?.getItem(TOKEN_KEY) ?? undefined;
     const conn = new NetConnection({ url: multiplayerUrl(window.location), name: this.name, ...(seat ? { token: seat } : {}) });
-    const online = new OnlineGame(conn);
+    const online = new OnlineGame(conn, { prediction: this.prediction });
     this.conn = conn;
     this.online = online;
     if (new URLSearchParams(window.location.search).has('debug')) {
@@ -341,6 +360,7 @@ export class OnlineScene extends Phaser.Scene {
     this.handleEvents(events, time, frame);
     this.drawFrame(frame, time);
     this.updateHud(frame, time);
+    this.drawLinkWarning(frame, time);
     this.lobby.update(this.lobbyModel());
 
     const driving = !!online?.driving && !this.lobby.open;
@@ -390,6 +410,30 @@ export class OnlineScene extends Phaser.Scene {
       tag.setPosition(ship.drawX, ship.drawY - 28).setVisible(true).setAlpha(mine ? 0.7 : 1);
     }
     for (const [n, tag] of this.tags) if (!seen.has(n)) tag.setVisible(false);
+  }
+
+  /**
+   * When the connection is too poor to predict the ship (see `PredictionMode`), say so, and ring the ship: it is now showing what
+   * the server does with it, or coasting with the controls paused, not following the controls.
+   */
+  private drawLinkWarning(frame: OnlineFrame | null, time: number): void {
+    const mode = this.online?.predictor.mode ?? 'live';
+    const flying = !!frame?.me && !frame.over && this.online?.driving === true;
+    if (flying && mode !== 'live') this.linkWarning = { mode, at: time };
+    const warning = flying && this.linkWarning && time - this.linkWarning.at < LINK_WARNING_LINGER_MS ? this.linkWarning : null;
+    this.linkGfx.clear();
+    this.linkText.set(warning ? LINK_WARNINGS[warning.mode] : '');
+    this.linkText.setVisible(!!warning);
+    if (!warning || !frame?.me) return;
+    const pulse = 0.55 + 0.35 * Math.sin(time / 120);
+    const { x, y } = frame.me.position;
+    this.linkGfx.lineStyle(3, LINK_WARNING_COLOR, pulse);
+    this.linkGfx.strokeCircle(x, y, frame.me.radius + 12);
+    // A gap in the ring: from a glance, it is not a shield.
+    this.linkGfx.lineStyle(5, 0x000000, 1);
+    this.linkGfx.beginPath();
+    this.linkGfx.arc(x, y, frame.me.radius + 12, -Math.PI / 2 - 0.35, -Math.PI / 2 + 0.35);
+    this.linkGfx.strokePath();
   }
 
   private handleEvents(events: readonly SimEvent[], time: number, frame: OnlineFrame | null): void {

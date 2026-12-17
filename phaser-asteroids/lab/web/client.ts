@@ -3,17 +3,18 @@
  * of a production build.
  */
 import Phaser from 'phaser';
-import { SCREEN_HEIGHT, SCREEN_WIDTH, UFO_SHOT_RADIUS } from '../../src/core/constants';
+import { SCREEN_HEIGHT, SCREEN_WIDTH } from '../../src/core/constants';
 import { NO_INPUT, type PlayerInput } from '../../src/core/player';
 import { rememberNickname } from '../../src/ranked/localScores';
 import { BootScene } from '../../src/scenes/BootScene';
 import { SCENE_ONLINE, SCENE_START } from '../../src/scenes/keys';
 import { OnlineScene } from '../../src/scenes/OnlineScene';
+import type { PredictionStrategyName } from '../../src/net/client/prediction';
 import { FIXED_DT } from '../../src/replay/constants';
 import type { PlayerKey } from '../shared/conditions';
 import type { OverlayKind } from '../shared/commands';
 import { PLAYER_NAMES, type ToPage } from '../shared/messages';
-import { createBot, type BotView } from './bot';
+import { botViewOf, createBot, type BotView } from './bot';
 import { labLink } from './link';
 import { Overlay, type Truth } from './overlay';
 import { Probe, type ServerClockMark } from './probe';
@@ -50,6 +51,7 @@ class LabStartScene extends Phaser.Scene {
 let clock: (ServerClockMark & { roomCode: string | null }) | null = null;
 let truth: Truth | null = null;
 let autopilot = true;
+let prediction: PredictionStrategyName | null = null;
 let overlays: Record<OverlayKind, boolean> = { predicted: false, authoritative: false, rendered: false };
 let probe: Probe | null = null;
 
@@ -61,6 +63,7 @@ const send = labLink({ t: 'hello', role: 'client', player, renderer: gpuName(), 
   else if (m.t === 'truth') truth = m;
   else if (m.t === 'state') {
     autopilot = m.state.bots[player];
+    prediction = m.state.prediction[player];
     overlays = m.state.overlays;
     if (!overlays.authoritative) truth = null;
   }
@@ -73,17 +76,7 @@ function gpuName(): string {
 }
 
 function botView(): BotView | null {
-  const frame = probe?.frame;
-  if (!frame?.me) return null;
-  const { world, me, myShip } = frame;
-  const body = (p: { position: { x: number; y: number } }, r: number) => ({ x: p.position.x, y: p.position.y, r });
-  return {
-    me: { x: me.position.x, y: me.position.y, rotation: me.rotation },
-    targets: [...world.asteroids.filter((a) => !a.dying).map((a) => body(a, a.radius)), ...world.ufos.map((u) => body(u, u.radius))],
-    hazards: world.ufoShots.map((s) => body(s, UFO_SHOT_RADIUS)),
-    ships: frame.ships.filter((s) => s.playerNumber !== myShip && s.lives > 0).map((s) => ({ x: s.drawX, y: s.drawY, r: 20 })),
-    hostile: probe?.online.room?.mode === 'versus',
-  };
+  return botViewOf(probe?.frame ?? null, probe?.online.room?.mode === 'versus');
 }
 
 const game = new Phaser.Game({
@@ -111,6 +104,7 @@ game.events.on(Phaser.Core.Events.PRE_STEP, () => {
       return view ? bot(view, FIXED_DT) : NO_INPUT;
     };
   }
+  if (s.online && prediction && s.online.predictor.strategyName !== prediction) s.online.predictor.setStrategy(prediction);
   if (s.online && probe?.online !== s.online) {
     probe = new Probe(s.online);
     // Held here: by the time this hears of a close, the scene has already let go of the connection.

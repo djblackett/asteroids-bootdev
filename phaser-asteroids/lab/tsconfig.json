@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["shared", "server", "web", "tests", "vite.config.ts", "vite.node.config.ts", "../src/css.d.ts"]
+  "include": ["shared", "server", "web", "sim", "tests", "vite.config.ts", "vite.node.config.ts", "vite.sim.config.ts", "../src/css.d.ts"]
 }

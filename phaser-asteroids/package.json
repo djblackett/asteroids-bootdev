@@ -19,6 +19,7 @@
     "lab:build": "vite build --config lab/vite.config.ts && vite build --config lab/vite.node.config.ts",
     "lab": "npm run lab:build && node dist-lab/node/main.js",
     "lab:tour": "npm run lab:build && node dist-lab/node/main.js --run-tours",
+    "lab:sim": "vite build --config lab/vite.sim.config.ts --logLevel warn && node dist-lab/sim/main.js",
     "test:lab": "vitest run lab/tests",
     "test:online": "npm run build && npm run mp:build && node scripts/online.mjs",
     "test": "vitest run",

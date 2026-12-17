@@ -154,6 +154,8 @@ export interface DecodedSnapshot {
   tick: number;
   round: number;
   ack: number;
+  /** Ticks the server has run your ship without a command of yours (0 from servers that do not say). */
+  idle: number;
   me: PlayerState | null;
   over: boolean;
   time: number;
@@ -182,6 +184,7 @@ export function decodeSnapshot(m: SnapshotMessage): DecodedSnapshot {
     tick: m.tick,
     round: m.round,
     ack: m.ack,
+    idle: m.idle ?? 0,
     me: m.me,
     over: m.over,
     time: m.time,

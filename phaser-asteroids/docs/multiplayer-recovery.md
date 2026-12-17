@@ -75,6 +75,8 @@ starved because the client now stays in the round while it keeps trying, instead
   nothing; now the ship drifts from the 8 s mark until the resume.
 
 The first two are for the prediction work: stop predicting, or hold the ship, once snapshots or acknowledgements stop.
+Both were taken up in [multiplayer-prediction.md](multiplayer-prediction.md): the client now holds the controls once its commands
+stop reaching the server or snapshots stop, and the server waits for late commands instead of discarding them.
 
 ## What the lab does not show
 

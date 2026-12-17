@@ -1,0 +1,19 @@
+{
+  "name": "prediction",
+  "title": "Local prediction under interruptions",
+  "description": "One player at a time: upload-only, download-only and two-way stalls, a bad upload link, uneven delay, then everyone. Run it with --prediction and --input-policy to compare strategies.",
+  "seed": 707,
+  "settleSeconds": 0,
+  "steps": [
+    { "title": "Baseline", "seconds": 12, "set": ["preset broadband all"] },
+    { "title": "P1 upload stalled 2 s", "seconds": 16, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p1 2 up" }] },
+    { "title": "P2 upload stalled 6 s", "seconds": 22, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p2 6 up" }] },
+    { "title": "P3 download stalled 2 s", "seconds": 16, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p3 2 down" }] },
+    { "title": "P4 download stalled 6 s", "seconds": 22, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p4 6 down" }] },
+    { "title": "P1 stalled both ways 2 s", "seconds": 16, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p1 2" }] },
+    { "title": "P2 stalled both ways 5 s", "seconds": 20, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall p2 5" }] },
+    { "title": "P3 bad upload (250±120 ms)", "seconds": 25, "set": ["preset broadband all", "net p3 up latency=250 jitter=120"] },
+    { "title": "P4 uneven delay (40±40 ms)", "seconds": 20, "set": ["preset broadband all", "net p4 latency=40 jitter=40"] },
+    { "title": "Everyone stalled 2 s", "seconds": 16, "set": ["preset broadband all"], "events": [{ "at": 4, "do": "stall all 2" }] }
+  ]
+}

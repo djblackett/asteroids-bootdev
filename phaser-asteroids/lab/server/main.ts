@@ -7,6 +7,9 @@
  *   npm run lab:tour -- normal unstable  headless measurement runs, one fresh stack each, then exit
  *   npm run lab:tour                     every tour
  *   npm run lab -- --compare a.json b.json
+ *
+ * Both modes take --prediction <strategy> (every client; default bounded) and --input-policy trim|catchup (the server; default
+ * catchup). `--prediction legacy --input-policy trim` is the netcode before docs/multiplayer-prediction.md.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -14,6 +17,8 @@ import { release, type as osType } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { isPredictionStrategy, PREDICTION_STRATEGY_NAMES } from '../../src/net/client/prediction';
+import { INPUT_POLICIES, type InputPolicy } from '../../src/net/protocol';
 import { HELP } from '../shared/commands';
 import { VIEWPORT, openBrowser, type LabBrowser } from './browser';
 import { compareMarkdown, type Report } from './recorder';
@@ -28,6 +33,27 @@ const value = (name: string): string | undefined => {
   const at = args.indexOf(`--${name}`);
   return at >= 0 ? args[at + 1] : undefined;
 };
+
+/** Flags that take a value: their values are not tour names. */
+const VALUED = new Set(['--prediction', '--input-policy', '--tour', '--seed', '--mode', '--port', '--proxy-port']);
+const positional = (): string[] => args.filter((a, i) => !a.startsWith('--') && !VALUED.has(args[i - 1] ?? ''));
+
+/** Sets the prediction strategy and input policy the command line asked for, before any client joins. Returns their names. */
+function configure(stack: Stack): { prediction: string; inputPolicy: string } {
+  const prediction = value('prediction');
+  if (prediction) {
+    if (!isPredictionStrategy(prediction)) throw new Error(`--prediction is one of ${PREDICTION_STRATEGY_NAMES.join(', ')}`);
+    stack.lab.execute(`predict all ${prediction}`);
+  }
+  const policy = value('input-policy');
+  if (policy) {
+    if (!(INPUT_POLICIES as readonly string[]).includes(policy)) throw new Error(`--input-policy is one of ${INPUT_POLICIES.join(', ')}`);
+    stack.lab.setInputPolicy(policy as InputPolicy);
+  }
+  const chosen = { prediction: stack.lab.prediction.p1, inputPolicy: stack.lab.inputPolicy };
+  Object.assign(stack.environment, chosen);
+  return chosen;
+}
 
 function launch(stack: Stack, headless: boolean): LabBrowser {
   return openBrowser(`${stack.hubUrl}viewer.html`, { headless, softwareGl: flag('software-gl') });
@@ -81,12 +107,13 @@ async function runTours(names: string[]): Promise<void> {
     let browser: LabBrowser | null = null;
     try {
       describeEnvironment(stack, tour.seed, tour.mode);
+      const { prediction, inputPolicy } = configure(stack);
       browser = launch(stack, !flag('headed'));
       await waitForFlight(stack);
       // Let a new browser finish starting up (shaders, caches, its own housekeeping) before anything is measured.
       await sleep(WARMUP_MS);
       await stack.lab.startTour(tour);
-      console.log(`report: ${stack.writeReport(tour.name)}`);
+      console.log(`report: ${stack.writeReport(`${tour.name}-${prediction}-${inputPolicy}`)}`);
     } finally {
       stack.lab.dispose();
       await browser?.close();
@@ -109,6 +136,7 @@ async function interactive(): Promise<void> {
   };
   const stack = await startStack({ root, seed, mode, mortal: flag('mortal'), hubPort: Number(value('port') ?? 8899), proxyPort: Number(value('proxy-port') ?? 9101), log: print });
   describeEnvironment(stack, seed, mode);
+  configure(stack);
   print(`Lab console: ${stack.hubUrl}`);
   print(`Player ports: ${(['p1', 'p2', 'p3', 'p4'] as const).map((p) => `${p}=${new URL(stack.network.url(p)).port}`).join('  ')}`);
   print('Type help for commands.');
@@ -156,7 +184,7 @@ async function main(): Promise<void> {
     console.log(compareMarkdown(read(a), read(b)));
   } else {
     if (!existsSync(join(root, 'dist-lab', 'web', 'viewer.html'))) throw new Error('the lab pages are not built: npm run lab:build');
-    if (flag('run-tours')) await runTours(args.filter((a) => !a.startsWith('--')));
+    if (flag('run-tours')) await runTours(positional());
     else await interactive();
   }
 }

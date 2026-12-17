@@ -97,6 +97,15 @@ export interface ClientSample {
   predictionErrorPx: number[];
   /** How far the local ship's predicted position moved when a snapshot was reconciled (px). */
   reconcilePx: number[];
+  /** Of those, the corrections: over 0.5 px, respawns and hits excluded (px). */
+  correctionPx: number[];
+  /** Corrections drawn at once instead of blended (px). */
+  snapPx: number[];
+  /** Frames flying, and of those, frames with the controls held (prediction not live). */
+  flyingFrames: number;
+  heldFrames: number;
+  /** Stretches with the controls held that ended in this sample (ms). */
+  holdMs: number[];
   /** Visible jumps: excess distance (px). */
   ownJumpsPx: number[];
   remoteJumpsPx: number[];
@@ -114,6 +123,11 @@ export const emptySample = (): ClientSample => ({
   bufferMs: [],
   predictionErrorPx: [],
   reconcilePx: [],
+  correctionPx: [],
+  snapPx: [],
+  flyingFrames: 0,
+  heldFrames: 0,
+  holdMs: [],
   ownJumpsPx: [],
   remoteJumpsPx: [],
   worldJumpsPx: [],

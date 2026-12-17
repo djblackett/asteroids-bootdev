@@ -40,6 +40,8 @@ export class Probe {
   private previousSampledAt: number | null = null;
   /** Ticks of the local ship predicted since the last measured frame. */
   private ticks = 0;
+  /** When the current stretch of held controls began. */
+  private heldSince: number | null = null;
 
   constructor(readonly online: OnlineGame) {
     const frame = online.frame.bind(online);
@@ -57,11 +59,11 @@ export class Probe {
       const result = apply(seq, input);
       this.ticks++;
       const s = predictor.state;
-      if (s) this.predicted.set(seq, { x: s.position.x, y: s.position.y, life: lifeOf(s) });
+      if (s && seq !== null) this.predicted.set(seq, { x: s.position.x, y: s.position.y, life: lifeOf(s) });
       return result;
     };
     const reconcile = predictor.reconcile.bind(predictor);
-    predictor.reconcile = (server, ack) => {
+    predictor.reconcile = (server, ack, idle, nowMs) => {
       const before = predictor.state ? { ...predictor.state.position, life: lifeOf(predictor.state) } : null;
       // Where this client said the ship would be after input `ack`, against where the server says it is.
       const said = this.predicted.get(ack);
@@ -69,10 +71,15 @@ export class Probe {
         this.sample.predictionErrorPx.push(Math.hypot(said.x - server.position.x, said.y - server.position.y));
       }
       for (const seq of this.predicted.keys()) if (seq <= ack) this.predicted.delete(seq);
-      reconcile(server, ack);
+      reconcile(server, ack, idle, nowMs);
       const after = predictor.state;
       if (before && after && before.life === lifeOf(after)) {
         this.sample.reconcilePx.push(Math.hypot(after.position.x - before.x, after.position.y - before.y));
+      }
+      const c = predictor.lastCorrection;
+      if (c && !c.event && c.px > 0.5) {
+        this.sample.correctionPx.push(c.px);
+        if (c.shownPx > 0) this.sample.snapPx.push(c.shownPx);
       }
     };
     const reset = predictor.reset.bind(predictor);
@@ -113,6 +120,17 @@ export class Probe {
       this.sample.snapshotAgeMs.push(Math.max(0, ((serverTick - newest.tick) * 1000) / SERVER_TICK_RATE));
     }
     this.sample.bufferMs.push(((newest.tick - this.online.renderTick()) * 1000) / SERVER_TICK_RATE);
+    if (frame.me && this.online.driving) {
+      const now = performance.now();
+      this.sample.flyingFrames++;
+      if (this.online.predictor.mode !== 'live') {
+        this.sample.heldFrames++;
+        this.heldSince ??= now;
+      } else if (this.heldSince !== null) {
+        this.sample.holdMs.push(now - this.heldSince);
+        this.heldSince = null;
+      }
+    }
     const moved = this.previousSampledAt === null ? frameMs : this.sampledAt - this.previousSampledAt;
     this.previousSampledAt = this.sampledAt;
     for (const jump of this.jumps.update(this.entities(frame, ticks), moved / 1000)) {

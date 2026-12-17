@@ -2,6 +2,8 @@
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import type { RunningHost } from '../../multiplayer/server';
 import { PLAYER_LIVES } from '../../src/core/constants';
+import { DEFAULT_PREDICTION, type PredictionStrategyName } from '../../src/net/client/prediction';
+import { DEFAULT_INPUT_POLICY, type InputPolicy } from '../../src/net/protocol';
 import type { Member, Room } from '../../src/net/server/room';
 import type { SnapshotEncoder } from '../../src/net/snapshotCodec';
 import { PLAYERS, describePlayer, summaryText, type PlayerKey } from '../shared/conditions';
@@ -53,6 +55,8 @@ export class Lab {
   view: View = 'split';
   overlays: Record<OverlayKind, boolean> = { predicted: false, authoritative: false, rendered: false };
   bots: Record<PlayerKey, boolean> = { p1: true, p2: true, p3: true, p4: true };
+  prediction: Record<PlayerKey, PredictionStrategyName> = { p1: DEFAULT_PREDICTION, p2: DEFAULT_PREDICTION, p3: DEFAULT_PREDICTION, p4: DEFAULT_PREDICTION };
+  inputPolicy: InputPolicy;
   readonly recorder: Recorder;
   private readonly runner: TourRunner;
   private readonly clock: Clock;
@@ -85,6 +89,7 @@ export class Lab {
       },
       this.clock,
     );
+    this.inputPolicy = options.host.game.options.inputPolicy ?? DEFAULT_INPUT_POLICY;
     this.recorder.begin('Interactive', summaryText(options.network.conditions), 2);
     this.loop.enable();
   }
@@ -134,6 +139,14 @@ export class Lab {
         for (const p of command.targets) this.bots[p] = command.on;
         this.publishState();
         return command.on ? 'autopilot on' : 'autopilot off: click that view and fly with the keyboard';
+      case 'predict':
+        for (const p of command.targets) this.prediction[p] = command.strategy;
+        for (const p of command.targets) this.recorder.addEvent(p, `prediction: ${command.strategy}`);
+        this.publishState();
+        return `prediction ${PLAYERS.map((p) => `${p}=${this.prediction[p]}`).join(' ')}`;
+      case 'inputs':
+        this.setInputPolicy(command.policy);
+        return `server input policy: ${command.policy}`;
       case 'tour': {
         if (command.action !== 'run') {
           if (command.action === 'list') return [...tours.values()].map((t) => `  ${t.name.padEnd(10)} ${t.title}`).join('\n');
@@ -166,6 +179,15 @@ export class Lab {
       case 'quit':
         return 'quit';
     }
+  }
+
+  /** Every room now, and every room created from now on. */
+  setInputPolicy(policy: InputPolicy): void {
+    this.inputPolicy = policy;
+    this.options.host.game.options.inputPolicy = policy;
+    for (const room of this.options.host.game.rooms.values()) room.setInputPolicy(policy);
+    for (const p of PLAYERS) this.recorder.addEvent(p, `server input policy: ${policy}`);
+    this.publishState();
   }
 
   // --- tours ----------------------------------------------------------------------------------------------------------------------
@@ -250,6 +272,8 @@ export class Lab {
       view: this.view,
       overlays: this.overlays,
       bots: this.bots,
+      prediction: this.prediction,
+      inputPolicy: this.inputPolicy,
       tour: tour
         ? { name: tour.name, title: tour.title, step: this.runner.index + 1, steps: tour.steps.length, stepTitle: this.currentStep()?.title ?? '', secondsLeft: Math.ceil(this.runner.secondsLeft) }
         : null,

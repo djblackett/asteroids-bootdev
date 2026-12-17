@@ -1,6 +1,8 @@
 /**
  * The one command language: the terminal prompt, the console page's command box, `POST /cmd` and the scenario files all use it.
  */
+import { PREDICTION_STRATEGY_NAMES, isPredictionStrategy, type PredictionStrategyName } from '../../src/net/client/prediction';
+import { INPUT_POLICIES, type InputPolicy } from '../../src/net/protocol';
 import { PLAYERS, type Direction, type Layer, type Link, type PlayerKey } from './conditions';
 
 export const VIEWS = ['split', 'server', ...PLAYERS] as const;
@@ -17,6 +19,8 @@ export type Command =
   | { type: 'view'; view: View }
   | { type: 'overlay'; kinds: OverlayKind[]; on: boolean }
   | { type: 'bot'; targets: PlayerKey[]; on: boolean }
+  | { type: 'predict'; targets: PlayerKey[]; strategy: PredictionStrategyName }
+  | { type: 'inputs'; policy: InputPolicy }
   | { type: 'tour'; action: 'list' | 'stop' }
   | { type: 'tour'; action: 'run'; name: string }
   | { type: 'mark'; text: string }
@@ -36,6 +40,8 @@ export const HELP = `Targets: all, p1..p4, or a list like p1,p3
   view split|server|p1..p4      what the console page shows
   overlay predicted|authoritative|rendered|all on|off
   bot <target> on|off           off: fly that client yourself (click its view first)
+  predict <target> ${PREDICTION_STRATEGY_NAMES.join('|')}   how that client predicts its own ship
+  inputs ${INPUT_POLICIES.join('|')}          how the server treats late commands (every room)
   tour list | tour run <name> | tour stop
   mark <text>                   note something in the log and report (e.g. an external netem change)
   status | stats | report | help | quit`;
@@ -120,6 +126,14 @@ function parseWords(words: string[]): Command {
     case 'bot':
       if (rest[1] !== 'on' && rest[1] !== 'off') fail('bot <target> on|off');
       return { type: 'bot', targets: parseTargets(rest[0]), on: rest[1] === 'on' };
+    case 'predict': {
+      const strategy = rest[1] ?? '';
+      if (!isPredictionStrategy(strategy)) fail(`predict <target> ${PREDICTION_STRATEGY_NAMES.join('|')}`);
+      return { type: 'predict', targets: parseTargets(rest[0]), strategy: strategy as PredictionStrategyName };
+    }
+    case 'inputs':
+      if (!(INPUT_POLICIES as readonly string[]).includes(rest[0] ?? '')) fail(`inputs ${INPUT_POLICIES.join('|')}`);
+      return { type: 'inputs', policy: rest[0] as InputPolicy };
     case 'tour':
       if (rest[0] === 'run') return { type: 'tour', action: 'run', name: rest[1] ?? fail('which tour?') };
       if (rest[0] === 'stop' || rest[0] === 'list' || rest[0] === undefined) return { type: 'tour', action: rest[0] ?? 'list' };

@@ -394,8 +394,14 @@ export class GameSim {
     return this.stepAll(frameDt, [input, input2]);
   }
 
-  /** `step` for any number of ships: `inputs[i]` drives `players[i]` (missing entries are no input). */
-  stepAll(frameDt: number, inputs: readonly PlayerInput[]): SimEvent[] {
+  /**
+   * `step` for any number of ships: `inputs[i]` drives `players[i]` (missing entries are no input). `earlier[i]`, when given, is
+   * one more command for that ship, applied just before `inputs[i]` in the same step: an online server catching up on commands
+   * that arrived late (see `Room`). The ship moves exactly as it would have over two ticks; everything else steps once, and that
+   * includes the ship's own timers (cooldowns, boost, power-ups, respawn protection): those follow the world's clock, so a ship
+   * cannot gain time on them by arriving late.
+   */
+  stepAll(frameDt: number, inputs: readonly PlayerInput[], earlier?: ReadonlyArray<PlayerInput | null | undefined>): SimEvent[] {
     this.events = [];
     const dt = Math.min(Math.max(frameDt, 0), MAX_FRAME_DT);
     if (dt === 0) return this.events;
@@ -403,7 +409,7 @@ export class GameSim {
     const steps = Math.ceil(dt / MAX_SUBSTEP_DT);
     const sub = dt / steps;
     for (let i = 0; i < steps; i++) {
-      if (this.phase === 'playing') this.substep(sub, inputs);
+      if (this.phase === 'playing') this.substep(sub, inputs, i === 0 ? earlier : undefined);
       else this.stepGameOver(sub);
     }
     return this.events;
@@ -418,9 +424,10 @@ export class GameSim {
     this.updateVolatileFlashes(dt);
   }
 
-  private substep(dt: number, inputs: readonly PlayerInput[]): void {
+  private substep(dt: number, inputs: readonly PlayerInput[], earlier?: ReadonlyArray<PlayerInput | null | undefined>): void {
     this.updateTimers(dt);
     this.updateDifficulty();
+    if (earlier) this.updatePlayers(dt, this.players.map((_, i) => earlier[i]), true);
     this.updatePlayers(dt, inputs);
     this.updateEntities(dt);
     this.scrollStarfield(dt);
@@ -468,8 +475,10 @@ export class GameSim {
     }
   }
 
-  private updatePlayers(dt: number, inputs: readonly PlayerInput[]): void {
+  /** `only`: drive just the ships that have an entry in `inputs` (the catch-up pass); the others are left for the normal one. */
+  private updatePlayers(dt: number, inputs: ReadonlyArray<PlayerInput | null | undefined>, only = false): void {
     this.players.forEach((player, index) => {
+      if (only && !inputs[index]) return;
       const input = inputs[index] ?? NO_INPUT;
       if (player.lives <= 0) {
         // A player who is out does nothing, but a laser / boost key held (or tapped) meanwhile must not fire the moment
@@ -479,7 +488,7 @@ export class GameSim {
         return;
       }
       player.canShoot = this.startCooldown <= 0;
-      const result = updatePlayer(player, input, dt);
+      const result = updatePlayer(player, input, dt, !only);
       const number = player.playerNumber;
 
       if (result.shots.length > 0) {

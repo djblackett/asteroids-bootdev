@@ -3,7 +3,7 @@ import { NO_INPUT, type PlayerInput } from '../../src/core/player';
 import { Predictor } from '../../src/net/client/prediction';
 import { SNAPSHOT_EVERY_TICKS, decodeInput, encodeInput } from '../../src/net/protocol';
 import { decodeSnapshot } from '../../src/net/snapshotCodec';
-import { playing, quiet, shipOf, ticks, worldPart } from './harness';
+import { makeServer, playing, quiet, shipOf, ticks, worldPart } from './harness';
 
 /** A different, changing control pattern per client, so every ship does something of its own. */
 function pattern(client: number, tick: number): PlayerInput {
@@ -65,8 +65,8 @@ describe('multiplayer state consistency', () => {
     expect(new Set(l.clients.map((c) => c.lastSnap().me?.playerNumber)).size).toBe(4);
   });
 
-  it('applies exactly one input per tick per player, in sequence order, and acknowledges it', () => {
-    const l = playing(2, 'coop');
+  it('applies exactly one input per tick per player, in sequence order, and acknowledges it (trim)', () => {
+    const l = playing(2, 'coop', makeServer({ inputPolicy: 'trim' }));
     const [a, b] = l.clients as [typeof l.clients[0], typeof l.clients[0]];
     for (let t = 0; t < 10; t++) {
       a.input({ move: 1 });

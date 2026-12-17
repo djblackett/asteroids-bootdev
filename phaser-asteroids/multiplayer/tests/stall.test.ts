@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { LASER_BEAM_MAX_SHOTS } from '../../src/core/constants';
 import { NO_INPUT, type PlayerInput } from '../../src/core/player';
-import { PROTOCOL_VERSION, encodeInput, parseClientMessage } from '../../src/net/protocol';
+import { INPUT_POLICIES, PROTOCOL_VERSION, encodeInput, parseClientMessage } from '../../src/net/protocol';
 import { GameServer } from '../../src/net/server/gameServer';
 import { FakeClient, makeServer, playing, quiet, shipOf, ticks } from './harness';
 
@@ -142,9 +142,11 @@ describe('a stalled link', () => {
   });
 });
 
-describe('obsolete inputs', () => {
+describe.each(INPUT_POLICIES)('obsolete inputs (%s)', (inputPolicy) => {
+  const playing1 = () => playing(1, 'coop', makeServer({ inputPolicy }));
+
   it('a stall’s backlog is not acted out: no late laser, boost, shots or flying', () => {
-    const l = playing(1);
+    const l = playing1();
     quiet(l.sim);
     const [c] = l.clients as [FakeClient];
     const ship = shipOf(l, c);
@@ -162,7 +164,7 @@ describe('obsolete inputs', () => {
   });
 
   it('what the player is still holding when the link returns applies at once', () => {
-    const l = playing(1);
+    const l = playing1();
     quiet(l.sim);
     const [c] = l.clients as [FakeClient];
     ticks(l.server, 5 * HZ);
@@ -173,7 +175,7 @@ describe('obsolete inputs', () => {
 
   /** A packet 200 ms late: twelve commands at once, with a short tap among those the queue has to skip. */
   function lateTap(tap: Partial<PlayerInput>) {
-    const l = playing(1);
+    const l = playing1();
     quiet(l.sim);
     const [c] = l.clients as [FakeClient];
     c.input();
@@ -191,7 +193,8 @@ describe('obsolete inputs', () => {
 
   it('a boost tap in a late packet still boosts', () => {
     const { l, ship } = lateTap({ boost: true });
-    l.server.tick();
+    // `trim` plays the skipped tap on the next tick; `catchup` plays the packet in order, two commands a tick.
+    ticks(l.server, 3);
     expect(ship.boost.active).toBe(true);
   });
 
@@ -203,7 +206,7 @@ describe('obsolete inputs', () => {
   });
 
   it('a press older than a quarter second is dropped even from a connection that was not starved', () => {
-    const l = playing(1);
+    const l = playing1();
     quiet(l.sim);
     const [c] = l.clients as [FakeClient];
     deliver(c, produced(c, 60, (t) => ({ laser: t < 4 })));

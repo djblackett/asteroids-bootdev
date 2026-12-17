@@ -1,6 +1,6 @@
 import type { SimEvent } from '../../core/game';
 import { ParticleSystem, emitBurst } from '../../core/particles';
-import type { PlayerInput, PlayerState } from '../../core/player';
+import { NO_INPUT, type PlayerInput, type PlayerState } from '../../core/player';
 import { rotateVec } from '../../core/math';
 import { EXHAUST_PARTICLE_SPEED, EXHAUST_PARTICLE_SPREAD, PLAYER_RADIUS, POWERUP_RADIUS, SHOT_RADIUS, UFO_SHOT_RADIUS } from '../../core/constants';
 import { UFO_STATS } from '../../core/ufo';
@@ -27,13 +27,18 @@ import {
 } from '../protocol';
 import { decodeSnapshot, type DecodedSnapshot, type NetMover, type NetShip } from '../snapshotCodec';
 import type { NetConnection } from './connection';
-import { Predictor } from './prediction';
+import { Predictor, type PredictionStrategyName } from './prediction';
 import { INTERPOLATION_DELAY_TICKS, ServerClock, SnapshotBuffer, lerp, lerpAngle, type Bracket } from './timeline';
 
 /** A ship (or anything) that moved further than this between two snapshots jumped (respawn): it is not slid across the screen. */
 const TELEPORT_DISTANCE = 150;
 /** Events this far behind what is being drawn (0.5 s) arrived in the backlog of a stall: playing them all at once is noise. */
 const STALE_EVENT_TICKS = SERVER_TICK_RATE / 2;
+/**
+ * The local ship's own shots, laser and boost are played when predicted, so the server's copies are skipped; but not within this
+ * long (ms) of the controls being held, when nothing was predicted and the server's copies are the only ones.
+ */
+const OWN_EVENTS_AFTER_HOLD_MS = 1000;
 
 /** Everything a renderer needs for one frame. */
 export interface OnlineFrame {
@@ -54,6 +59,8 @@ export interface OnlineFrame {
 
 export interface OnlineGameOptions {
   now?: () => number;
+  /** How the local ship is predicted (default `bounded`; the network lab switches it at run time). */
+  prediction?: PredictionStrategyName;
 }
 
 /**
@@ -90,6 +97,7 @@ export class OnlineGame {
     options: OnlineGameOptions = {},
   ) {
     this.now = options.now ?? (() => performance.now());
+    if (options.prediction) this.predictor.setStrategy(options.prediction);
     this.stop = conn.on((m) => this.handle(m));
     conn.onState((s) => {
       if (s === 'reconnecting') {
@@ -163,6 +171,7 @@ export class OnlineGame {
         const previous = this.room;
         this.room = m.room;
         this.you = m.you;
+        this.predictor.inputPolicy = m.room.inputPolicy ?? 'trim';
         if (!previous || previous.code !== m.room.code) this.resetRound();
         break;
       }
@@ -183,7 +192,7 @@ export class OnlineGame {
         this.snapshotsReceived++;
         this.clock.observe(snap.tick, this.now());
         this.buffer.push(snap);
-        this.predictor.reconcile(snap.me, snap.ack);
+        this.predictor.reconcile(snap.me, snap.ack, snap.idle, this.now());
         break;
       }
       default:
@@ -220,7 +229,14 @@ export class OnlineGame {
         this.flush();
         return;
       }
-      const input = readInput();
+      this.predictor.beginTick(this.now());
+      const input = this.predictor.outgoing(readInput());
+      if (!input) {
+        // Held, and sending nothing: what is already batched goes, and the ship waits for the link.
+        this.flush();
+        this.predictor.applyLocal(null, NO_INPUT);
+        return;
+      }
       const seq = this.nextSeq++;
       if (this.outbox.length === 0) this.outboxFirst = seq;
       this.outbox.push(encodeInput(input));
@@ -262,6 +278,8 @@ export class OnlineGame {
     const out = this.localEvents.splice(0);
     const render = this.renderTick();
     const mine = this.myShip;
+    const heldAt = this.predictor.heldAt;
+    const predictedOwn = heldAt === null || this.now() - heldAt > OWN_EVENTS_AFTER_HOLD_MS;
     for (const snap of this.buffer.snapshots) {
       const passed = snap.round > this.releasedRound || (snap.round === this.releasedRound && snap.tick > this.releasedTick);
       if (!passed || snap.tick > render) continue;
@@ -269,7 +287,7 @@ export class OnlineGame {
       this.releasedRound = snap.round;
       if (render - snap.tick > STALE_EVENT_TICKS) continue;
       for (const e of snap.events) {
-        const own = (e.type === 'shot_fired' || e.type === 'laser_fired' || e.type === 'boost_started') && e.player === mine && mine !== null;
+        const own = predictedOwn && (e.type === 'shot_fired' || e.type === 'laser_fired' || e.type === 'boost_started') && e.player === mine && mine !== null;
         if (!own) out.push(e);
         this.effectFor(e, snap);
       }
@@ -296,11 +314,11 @@ export class OnlineGame {
 
     const asteroids = this.interpolateAsteroids(bracket);
     const ships = this.interpolateShips(bracket, myShip);
-    const predicted = this.predictor.state;
+    const drawn = this.predictor.drawn();
     const drawnShips: DrawableShip[] = ships.map((s) => toDrawable(s, s.drawX, s.drawY));
     let me: PlayerState | null = null;
-    if (predicted && myShip !== null) {
-      me = { ...predicted, position: { x: predicted.position.x + this.predictor.errorX, y: predicted.position.y + this.predictor.errorY } };
+    if (drawn && myShip !== null) {
+      me = drawn;
       const index = ships.findIndex((s) => s.playerNumber === myShip);
       if (index >= 0) {
         const entry = ships[index] as OnlineFrame['ships'][number];
@@ -312,7 +330,7 @@ export class OnlineGame {
 
     // The local ship's shots are drawn where the prediction says they are (as far ahead as the ship itself); everyone else's
     // with the rest of the world.
-    const ahead = this.predictor.unacknowledged / SERVER_TICK_RATE;
+    const ahead = this.predictor.leadTicks / SERVER_TICK_RATE;
     const otherShots = interpolateMovers(bracket.from.shots, bracket.to.shots, alpha).filter((s) => s.owner !== myShip);
     const ownShots = newest.shots.filter((s) => s.owner === myShip && myShip !== null).map((s) => ({ ...s, x: s.x + s.vx * ahead, y: s.y + s.vy * ahead }));
     const shots = [...otherShots, ...ownShots];

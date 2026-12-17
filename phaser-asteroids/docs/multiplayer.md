@@ -88,14 +88,27 @@ browser (OnlineScene)                                server (multiplayer/server.
 ### Netcode
 
 - **Inputs**: the client sends a command for every 60 Hz tick in batches of 2, numbered. The server applies one per tick per player.
-  If a player falls behind it trims the queue to the newest commands; if their inputs stop (hidden tab, stall) it stops repeating
-  the last one after 15 ticks. A press (fire, laser, boost) among the trimmed commands is still played once if the server had not
-  yet let go of the controls and the press is at most 15 ticks behind the newest command: that is a late packet. Anything older is
-  dropped, so a stall's backlog is never acted out.
-- **Snapshots**: 30 per second, with the last input seq the server applied (`ack`) and that player's ship id.
+  What it does with late commands is the room's **input policy** (`catchup` by default; `trim` was the only behaviour before):
+  - `catchup`: when a player's commands have not arrived, their ship **waits** (no input) and the player is owed that tick, up to
+    24. When the late commands arrive, the ship takes two in a tick until the debt is repaid, as long as more than 2 are queued, so
+    it ends exactly where the commands lead and never moves further than they say. A queue longer than 6 + the debt is a stall's
+    backlog: it is trimmed to the newest 2 and the debt is forgotten. Only ticks a ship could have used are owed (none while it is
+    out of the round). Movement and key presses follow the commands; everything timed (cooldowns, boost, power-ups, respawn
+    protection) follows the world clock, so arriving late gains no time on any of them
+    ([fairness and timing](multiplayer-prediction.md#fairness-and-timing)).
+  - `trim`: the ship repeats the last command for 15 ticks, then stops; a queue longer than 6 is trimmed to the newest 2.
+
+  Either way, a press (fire, laser, boost) among the trimmed commands is still played once if the server had not yet let go of the
+  controls and the press is at most 15 ticks behind the newest command: that is a late packet. Anything older is dropped, so a
+  stall's backlog is never acted out.
+- **Snapshots**: 30 per second, with the last input seq the server applied or discarded (`ack`), that player's ship id, and `idle`:
+  how many ticks in a row the server has had no command from them.
 - **Prediction**: your own ship runs locally through the same `updatePlayer` the server uses. On each snapshot the client starts
-  from the server's ship, replays the unacknowledged inputs and smooths away any small error (over 60 px snaps instead). Your own
-  new shots are drawn ahead by the number of unacknowledged ticks.
+  from the server's ship and replays the unacknowledged inputs. It stops predicting from the controls when that cannot be right:
+  when `idle` shows its commands are not reaching the server (it then draws what the server is doing and keeps sending), or when no
+  snapshot has come for 300 to 600 ms (it holds the controls and sends nothing). A ring and a line of text on screen say so.
+  Errors up to 120 px are blended out at no more than 480 px/s; larger ones are shown at once. Your own new shots are drawn ahead by
+  the ticks the server has still to apply. Details and measurements: [multiplayer-prediction.md](multiplayer-prediction.md).
 - **Interpolation**: everything else is drawn 6 ticks (100 ms) behind the estimated server time, between the two snapshots around
   it. Sounds, haptics and kill-feed lines from server events are released at that same delayed time, so they match what you see.
 - **Stalls**: a link that goes silent without closing delivers everything it held when it returns. See the rate limit under
@@ -132,8 +145,9 @@ JSON over WebSocket, one message per frame, at most 4096 bytes. Client → serve
 | `in` | `s` (seq of first command), `c` (up to 8 input tuples) | |
 | `ping` | `c` (client clock) | |
 
-Server → client: `welcome` (id, resume token, tick rate), `rooms`, `room` (room info and your id), `left` (reason), `error`
-(code, message), `pong`, `snap`.
+Server → client: `welcome` (id, resume token, tick rate), `rooms`, `room` (room info, including `inputPolicy`, and your id), `left`
+(reason), `error` (code, message), `pong`, `snap` (`ack`, `idle` and the world). `idle` and `inputPolicy` are optional, so an older
+client simply ignores them, and a client given no `inputPolicy` assumes `trim`.
 
 ## Security
 
@@ -168,6 +182,8 @@ npm run test:online        # build + 4 real browsers (Playwright) against a real
 - `lifecycle`: join, leave and rejoin; countdown, rounds, results, next round; respawns; mid-round joiners.
 - `disconnect`: grace period, resume, expiry, host migration, room close.
 - `stall`: backlogs after 2 to 19 s of silence, the abuse limits around them, obsolete inputs, late attempts.
+- `prediction`: both input policies with late commands (catching up exactly, never faster than sent, trimming a backlog), the
+  client's prediction through upload, download and two-way stalls, and correction smoothing that changes only what is drawn.
 - `recovery`: the client against a hand-driven socket and clock: silence, timeouts, giving up, a lost seat.
 - `validation`: malformed and hostile messages, rate limits, caps.
 - `roster`: the core's dynamic roster, the codec and the timeline.
@@ -176,6 +192,17 @@ npm run test:online        # build + 4 real browsers (Playwright) against a real
 `scripts/online.mjs` drives four Chromium pages through the real UI: create, join by invite link, start, fly and shoot, then checks
 that all four draw the same world. It also checks that prediction answers in under 3 frames, and covers reload-resume, tab close,
 the host leaving, and that single-player still starts. Screenshots go to `scripts/.smoke-output/online-*.png`.
+
+Two things about that suite are about the machine, not the game, and are reported as such:
+
+- **Reload-resume runs against the shipped seat grace (15 s, read from `room.ts`).** The suite once shortened it to 8 s so a closed
+  tab cleared sooner. A reload takes 3.5 to 6 s to load and 1 to 4 s more to be back in the round, varying by a factor of two on
+  one machine within minutes (18 isolated reloads, with the grace at 8 s or 30 s, all resumed the seat; every suite failure was a reload
+  that outlasted the grace). The check prints how long the reload took against the grace, and a failure where the tab was not back in time is
+  labelled `ENVIRONMENT`: resuming was never tried. A failure with the tab back in time is a real resume fault.
+- **A closed tab is a closed browser context.** `page.close()` returns at once but, in this Chromium, leaves the page's WebSocket
+  open until the server's 20 s idle limit (the same on the committed code), so "the others see the player drop" would be waiting for
+  that, not for the game.
 
 To watch four autonomous clients under bad network conditions, and measure them, use the
 [network laboratory](multiplayer-lab.md): `npm run lab`.

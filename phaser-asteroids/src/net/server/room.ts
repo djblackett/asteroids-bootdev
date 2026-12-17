@@ -7,9 +7,17 @@ import { FIXED_DT } from '../../replay/constants';
 import {
   MAX_PLAYERS_PER_ROOM,
   MAX_SEQ_JUMP,
+  CATCHUP_CUSHION,
+  CATCHUP_MAX_DEBT,
+  SERVER_INPUT_STARVE_TICKS,
+  SERVER_QUEUE_TRIM_TO,
   SERVER_TICK_RATE,
   SNAPSHOT_EVERY_TICKS,
+  DEFAULT_INPUT_POLICY,
   decodeInput,
+  idleCommand,
+  inputQueueLimit,
+  type InputPolicy,
   type InputTuple,
   type MemberInfo,
   type RoomInfo,
@@ -26,11 +34,13 @@ export const SHIP_KILL_POINTS = 250;
 /** Versus: the bonus for being the last ship flying when a round ends. */
 export const LAST_STANDING_BONUS = 500;
 
-/** Queued input beyond this (100 ms) means the client's clock runs fast or it burst after a stall: the oldest commands are dropped. */
-const MAX_QUEUED_INPUTS = 6;
-const QUEUE_TRIM_TO = 2;
+/**
+ * Queued input beyond `inputQueueLimit` (100 ms, plus any ticks owed under `catchup`) means the client's clock runs fast or it
+ * burst after a stall: the oldest commands are dropped.
+ */
+const QUEUE_TRIM_TO = SERVER_QUEUE_TRIM_TO;
 /** A connected client that sends nothing for this long (a hidden tab, a frozen browser) lets go of its controls. */
-const INPUT_STARVE_TICKS = 15;
+const INPUT_STARVE_TICKS = SERVER_INPUT_STARVE_TICKS;
 /** A press the queue skipped over is still played if it is no older than this: a late packet, not a stall. */
 const PRESS_MEMORY_TICKS = INPUT_STARVE_TICKS;
 /** The controls that are presses: a tap can fall wholly inside the commands a trim drops. */
@@ -80,6 +90,8 @@ export class Member {
   ack = -1;
   /** Ticks in a row this member's queue was empty. */
   starved = 0;
+  /** `catchup`: ticks this member's ship went without a command and may still make up. */
+  debt = 0;
   /** Presses among the commands a trim dropped, by the sequence number they were made at. */
   skipped: Partial<Record<(typeof PRESSES)[number], number>> = {};
   /** The connection attempt that holds this seat. */
@@ -109,6 +121,8 @@ export interface RoomInit {
   /** Seeds every round's simulation (tests); random otherwise. */
   seed?: number;
   random?: () => number;
+  /** How late commands are handled (default `catchup`). */
+  inputPolicy?: InputPolicy;
 }
 
 /** A violation the caller should count against the connection. */
@@ -134,6 +148,8 @@ export class Room {
   lastResult: RoundResult | null = null;
   /** Ticks since the room was created. */
   tickCount = 0;
+  /** How late commands are handled; clients are told, and predict accordingly. Can change at any time (the lab does). */
+  inputPolicy: InputPolicy;
 
   private readonly timing: RoomTiming;
   private readonly seed: number | undefined;
@@ -152,6 +168,14 @@ export class Room {
     this.timing = { ...DEFAULT_TIMING, ...init.timing };
     this.seed = init.seed;
     this.random = init.random ?? Math.random;
+    this.inputPolicy = init.inputPolicy ?? DEFAULT_INPUT_POLICY;
+  }
+
+  setInputPolicy(policy: InputPolicy): void {
+    if (policy === this.inputPolicy) return;
+    this.inputPolicy = policy;
+    for (const m of this.members) m.debt = 0;
+    this.dirty = true;
   }
 
   get host(): Member | null {
@@ -262,8 +286,9 @@ export class Room {
       member.lastSeq = seq;
       accepted = true;
     });
-    if (member.queue.length > MAX_QUEUED_INPUTS) {
+    if (member.queue.length > inputQueueLimit(this.inputPolicy, member.debt)) {
       const dropped = member.queue.splice(0, member.queue.length - QUEUE_TRIM_TO);
+      member.debt = 0;
       // A starved member's controls were already let go, so what it pressed back then is history, not intent.
       if (member.starved > INPUT_STARVE_TICKS) member.skipped = {};
       else for (const { seq, input } of dropped) for (const press of PRESSES) if (input[press]) member.skipped[press] = seq;
@@ -276,19 +301,31 @@ export class Room {
     return accepted ? 'ok' : 'ignored';
   }
 
-  /** This tick's input for a member's ship: the next queued command, else the last one again. A disconnected ship gets none. */
-  private nextInput(member: Member | undefined): PlayerInput {
-    if (!member || !member.connected) return NO_INPUT;
+  /**
+   * This tick's input for a member's ship: the next queued command, else what the policy gives a starved ship (`idleCommand`).
+   * Under `catchup`, a ship owed ticks takes a second queued command (`earlier` is the first). A disconnected ship gets none.
+   * `acting`: the ship is in play. A ship that is out of the round cannot lose ticks it could have used, so it is owed none.
+   */
+  private nextInput(member: Member | undefined, acting: boolean): { input: PlayerInput; earlier: PlayerInput | null } {
+    if (!member || !member.connected) return { input: NO_INPUT, earlier: null };
     const next = member.queue.shift();
     if (next) {
       member.lastInput = next.input;
       member.ack = next.seq;
       member.starved = 0;
-      return this.withSkippedPresses(member, next.input);
-    } else if (++member.starved > INPUT_STARVE_TICKS) {
-      member.lastInput = NO_INPUT;
+      const input = this.withSkippedPresses(member, next.input);
+      const second = this.inputPolicy === 'catchup' && member.debt > 0 && member.queue.length > CATCHUP_CUSHION ? member.queue.shift() : undefined;
+      if (!second) return { input, earlier: null };
+      member.debt--;
+      member.lastInput = second.input;
+      member.ack = second.seq;
+      return { input: second.input, earlier: input };
     }
-    return member.lastInput;
+    member.starved++;
+    if (this.inputPolicy === 'catchup') member.debt = acting ? Math.min(member.debt + 1, CATCHUP_MAX_DEBT) : 0;
+    const input = idleCommand(this.inputPolicy, member.starved, member.lastInput);
+    if (member.starved > INPUT_STARVE_TICKS) member.lastInput = NO_INPUT;
+    return { input, earlier: null };
   }
 
   /** `input`, plus any recent press the queue had to skip: it happens once, on this tick. */
@@ -303,6 +340,7 @@ export class Room {
   }
 
   private clearInput(member: Member): void {
+    member.debt = 0;
     member.queue.length = 0;
     member.lastInput = NO_INPUT;
     member.skipped = {};
@@ -402,8 +440,9 @@ export class Room {
     if (!sim) return;
     const byShip = new Map<number, Member>();
     for (const m of this.members) if (m.ship !== null) byShip.set(m.ship, m);
-    const inputs = sim.players.map((p) => this.nextInput(byShip.get(p.playerNumber)));
-    this.pendingEvents.push(...sim.stepAll(FIXED_DT, inputs));
+    const next = sim.players.map((p) => this.nextInput(byShip.get(p.playerNumber), p.lives > 0));
+    const earlier = next.some((n) => n.earlier) ? next.map((n) => n.earlier) : undefined;
+    this.pendingEvents.push(...sim.stepAll(FIXED_DT, next.map((n) => n.input), earlier));
     this.checkRoundEnd();
   }
 
@@ -461,6 +500,7 @@ export class Room {
       phaseTicks: Math.max(0, this.phaseTicks),
       maxPlayers: MAX_PLAYERS_PER_ROOM,
       lastResult: this.lastResult,
+      inputPolicy: this.inputPolicy,
       members: this.members.map((m): MemberInfo => ({
         id: m.id,
         name: m.name,
@@ -507,7 +547,7 @@ export class Room {
     for (const m of this.members) {
       if (!m.link) continue;
       const me = m.ship !== null ? (sim.playerByNumber(m.ship) ?? null) : null;
-      const header = `{"t":"snap","tick":${this.tickCount},"round":${this.round},"ack":${m.ack},"me":${JSON.stringify(me)},`;
+      const header = `{"t":"snap","tick":${this.tickCount},"round":${this.round},"ack":${m.ack},"idle":${m.starved},"me":${JSON.stringify(me)},`;
       m.link.send(header + shared);
     }
   }

@@ -3,9 +3,10 @@
  * deliberately does the things that strain synchronisation: hard reversals, boosts, sudden evasions and constant fire.
  * Pure: the same seed and views give the same inputs.
  */
-import { SCREEN_HEIGHT, SCREEN_WIDTH } from '../../src/core/constants';
+import { SCREEN_HEIGHT, SCREEN_WIDTH, UFO_SHOT_RADIUS } from '../../src/core/constants';
 import type { PlayerInput } from '../../src/core/player';
 import { seededRng } from '../../src/core/rng';
+import type { OnlineFrame } from '../../src/net/client/onlineGame';
 
 export interface Point {
   x: number;
@@ -127,5 +128,19 @@ export function createBot(seed: number): (view: BotView, dt: number) => PlayerIn
       laser,
       boost: time < boostUntil,
     };
+  };
+}
+
+/** What the autopilot sees of a drawn frame: its own ship as drawn, and everything else where this client drew it. */
+export function botViewOf(frame: OnlineFrame | null, hostile: boolean): BotView | null {
+  if (!frame?.me) return null;
+  const { world, me, myShip } = frame;
+  const body = (p: { position: { x: number; y: number } }, r: number): Body => ({ x: p.position.x, y: p.position.y, r });
+  return {
+    me: { x: me.position.x, y: me.position.y, rotation: me.rotation },
+    targets: [...world.asteroids.filter((a) => !a.dying).map((a) => body(a, a.radius)), ...world.ufos.map((u) => body(u, u.radius))],
+    hazards: world.ufoShots.map((s) => body(s, UFO_SHOT_RADIUS)),
+    ships: frame.ships.filter((s) => s.playerNumber !== myShip && s.lives > 0).map((s) => ({ x: s.drawX, y: s.drawY, r: 20 })),
+    hostile,
   };
 }

@@ -275,34 +275,40 @@ export function fireLaser(p: PlayerState): LaserBeam | null {
 /**
  * Advances the player by `dt` seconds. Order matches Python's `Player.update`:
  * timers -> residual bounce -> power-up timers -> rotate -> translate (+ wall check) -> shoot -> laser -> boost.
+ *
+ * `clock: false` acts on `input` without advancing anything timed (cooldowns, boost, power-ups, respawn protection, a bounce's
+ * knock-back). An online server uses it for a command it plays in the same tick as another: the ship moves, turns and presses
+ * keys as that command says, but the world's clock, which those timers follow, has not moved.
  */
-export function updatePlayer(p: PlayerState, input: PlayerInput, dt: number): PlayerUpdateResult {
+export function updatePlayer(p: PlayerState, input: PlayerInput, dt: number, clock = true): PlayerUpdateResult {
   const result: PlayerUpdateResult = { shots: [], bounce: null, exhaust: null, laser: null, boostStarted: false };
   if (p.lives <= 0) return result;
 
   const startX = p.position.x;
   const startY = p.position.y;
 
-  p.shootTimer -= dt;
-  p.exhaustTimer -= dt;
-  if (p.laser.cooldown > 0) p.laser.cooldown -= dt;
+  // Everything timed advances by `timed`: `dt` normally, nothing on a catch-up command's pass (see `clock`).
+  const timed = clock ? dt : 0;
+  p.shootTimer -= timed;
+  p.exhaustTimer -= timed;
+  if (p.laser.cooldown > 0) p.laser.cooldown -= timed;
 
   if (p.boost.active) {
-    p.boost.timer -= dt;
+    p.boost.timer -= timed;
     if (p.boost.timer <= 0) p.boost.active = false;
   }
-  if (p.boost.cooldown > 0) p.boost.cooldown -= dt;
+  if (p.boost.cooldown > 0) p.boost.cooldown -= timed;
 
   if (p.isRespawning) {
-    p.respawnTimer -= dt;
+    p.respawnTimer -= timed;
     if (p.respawnTimer <= 0) p.isRespawning = false;
   }
 
   // Residual bounce: Euler step, then time-normalised decay (Python: velocity *= 0.85 per frame).
   if (p.velocity.x !== 0 || p.velocity.y !== 0) {
-    p.position.x += p.velocity.x * dt;
-    p.position.y += p.velocity.y * dt;
-    const damping = timeNormalizedDamping(BOUNCE_DAMPING_PER_FRAME, dt);
+    p.position.x += p.velocity.x * timed;
+    p.position.y += p.velocity.y * timed;
+    const damping = timeNormalizedDamping(BOUNCE_DAMPING_PER_FRAME, timed);
     p.velocity.x *= damping;
     p.velocity.y *= damping;
     if (lengthOf(p.velocity) < BOUNCE_STOP_SPEED) p.velocity = { x: 0, y: 0 };
@@ -310,7 +316,7 @@ export function updatePlayer(p: PlayerState, input: PlayerInput, dt: number): Pl
 
   // MEGA POWER ending switches Rapid Fire and Multi-Shot off whatever else was going on; the shield stays.
   if (p.megaPower.active) {
-    p.megaPower.timer -= dt;
+    p.megaPower.timer -= timed;
     if (p.megaPower.timer <= 0) {
       p.megaPower.active = false;
       p.rapidFire.active = false;
@@ -318,15 +324,15 @@ export function updatePlayer(p: PlayerState, input: PlayerInput, dt: number): Pl
     }
   }
   if (p.rapidFire.active && !p.megaPower.active) {
-    p.rapidFire.timer -= dt;
+    p.rapidFire.timer -= timed;
     if (p.rapidFire.timer <= 0) p.rapidFire.active = false;
   }
   if (p.multiShot.active && !p.megaPower.active) {
-    p.multiShot.timer -= dt;
+    p.multiShot.timer -= timed;
     if (p.multiShot.timer <= 0) p.multiShot.active = false;
   }
   if (p.chainLightning.active) {
-    p.chainLightning.timer = Math.max(0, p.chainLightning.timer - dt);
+    p.chainLightning.timer = Math.max(0, p.chainLightning.timer - timed);
     if (p.chainLightning.timer <= 0) p.chainLightning.active = false;
   }
 
