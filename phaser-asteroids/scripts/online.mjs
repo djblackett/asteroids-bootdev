@@ -20,6 +20,13 @@ const outDir = path.join(root, 'scripts', '.smoke-output');
 fs.mkdirSync(outDir, { recursive: true });
 const PORT = Number(process.env.ONLINE_PORT ?? 4397);
 const BASE = `http://127.0.0.1:${PORT}/`;
+/**
+ * How long the server keeps a dropped player's seat: the shipped default, read from the server's own source so the suite cannot
+ * drift from it. (The suite used to shorten it to 8 s so a closed tab cleared sooner; a reload on a busy machine then outlasted
+ * the seat, which tested the machine, not the resume. Production gives a reloaded tab 15 s, so that is what is checked.)
+ */
+const GRACE_SECONDS = Number(/disconnectGraceTicks: (\d+) \* SERVER_TICK_RATE/.exec(fs.readFileSync(path.join(root, 'src', 'net', 'server', 'room.ts'), 'utf8'))?.[1]);
+if (!Number.isFinite(GRACE_SECONDS) || GRACE_SECONDS < 1) throw new Error('could not read the default seat grace from src/net/server/room.ts');
 const MP = `ws://127.0.0.1:${PORT}/mp`;
 const QUERY = `?debug&mp=${encodeURIComponent(MP)}`;
 
@@ -61,7 +68,7 @@ async function waitForServer() {
 
 const server = spawn(process.execPath, [path.join(root, 'dist-mp', 'server.js')], {
   cwd: root,
-  env: { ...process.env, MP_PORT: String(PORT), MP_HOST: '127.0.0.1', MP_STATIC: path.join(root, 'dist'), MP_GRACE_SECONDS: '8', MP_LOG: '0' },
+  env: { ...process.env, MP_PORT: String(PORT), MP_HOST: '127.0.0.1', MP_STATIC: path.join(root, 'dist'), MP_LOG: '0' },
   stdio: ['ignore', 'inherit', 'inherit'],
 });
 
@@ -282,17 +289,30 @@ try {
   check('snapshots keep arriving at ~30 per second', views.every((v) => v.snaps > 100), views.map((v) => v.snaps).join(','));
 
   // 5. Cyd reloads the tab: the same seat and ship come back (session token), and they play on.
+  // The seat is only held for GRACE_SECONDS, so the reload itself has to finish inside it. How long it took is timed and reported
+  // either way: a slow machine (a reload that outlasts the grace) must read as that, not as a fault in resuming a seat.
   const cydShip = views[2].myShip;
+  const reloadStart = Date.now();
   await guests[1].reload();
+  const reloadMs = Date.now() - reloadStart;
   await waitFor(guests[1], 'Cyd back in the round', () => window.__ONLINE__?.game.driving === true, 20000);
+  const backMs = Date.now() - reloadStart;
   const cyd = await probe(guests[1]);
-  check('a reloaded tab resumes the same seat and ship', cyd.myShip === cydShip && cyd.id === views[2].id, `ship ${cyd.myShip}`);
+  const timing = `reload ${reloadMs} ms, back in the round ${backMs} ms, seat held ${GRACE_SECONDS * 1000} ms`;
+  const resumed = cyd.myShip === cydShip && cyd.id === views[2].id;
+  check('a reloaded tab resumes the same seat and ship', resumed, resumed ? `ship ${cyd.myShip}; ${timing}` : `ship ${cyd.myShip}; ${timing}${backMs >= GRACE_SECONDS * 1000 ? ' -- ENVIRONMENT: the tab was not back before the server let the seat go, so resuming was never tried; rerun on a quieter machine' : ' -- the tab was back inside the grace period: a real resume fault'}`);
 
   // 6. Dot closes the tab: the others see them drop, then (after the grace period) leave the round.
-  await guests[2].close();
-  await waitFor(host, 'Dot shown as reconnecting', () => window.__ONLINE__.game.room.members.some((m) => !m.connected), 5000);
+  // Dot's player has a browser context of their own, so closing it is closing their whole browser: every connection goes with it.
+  // (`page.close()` alone returns at once but leaves the page's WebSocket open here; the server only gives up on it at its 20 s
+  // idle limit, so the others would see nobody leave, a fault of the harness and not of the game. Measured on this machine,
+  // identically on the committed HEAD.)
+  const closeStart = Date.now();
+  await contexts[3].close();
+  const closeMs = Date.now() - closeStart;
+  await waitFor(host, `Dot shown as reconnecting (closing the tab took ${closeMs} ms; the seat is held ${GRACE_SECONDS * 1000} ms)`, () => window.__ONLINE__.game.room.members.some((m) => !m.connected), 5000);
   check('the others see a dropped player as disconnected', true);
-  await Promise.all(pages.slice(0, 3).map((p) => waitFor(p, 'Dot removed', () => window.__ONLINE__.game.room.members.length === 3 && window.__ONLINE__.game.frame()?.ships.length === 3, 20000)));
+  await Promise.all(pages.slice(0, 3).map((p) => waitFor(p, 'Dot removed', () => window.__ONLINE__.game.room.members.length === 3 && window.__ONLINE__.game.frame()?.ships.length === 3, GRACE_SECONDS * 1000 + 15000)));
   check('after the grace period the seat and ship are gone everywhere', true);
   await host.screenshot({ path: path.join(outDir, 'online-after-leave.png') });
 
