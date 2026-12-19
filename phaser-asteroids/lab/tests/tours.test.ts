@@ -10,10 +10,10 @@ describe('scenario files', () => {
     const { tours, presets } = loadScenarios(root);
     const layered = (name: string): string[] => ['message', 'packet', 'stream'].map((v) => `${name}-${v}`);
     expect([...tours.keys()].sort()).toEqual(
-      ['combat', 'combat-fairness', ...layered('censor-check'), 'degraded', 'floor', 'interpolation', 'normal', 'packet-smoke', 'prediction', 'recovery', ...layered('release-ladder'), ...layered('release-profiles'), ...layered('release-recovery'), ...layered('release-stress'), 'stalls', 'unstable'].sort(),
+      ['combat', 'combat-fairness', 'coop-beta', ...layered('censor-check'), 'degraded', 'floor', 'interpolation', 'normal', 'packet-smoke', 'prediction', 'recovery', ...layered('release-ladder'), ...layered('release-profiles'), ...layered('release-recovery'), ...layered('release-stress'), 'stalls', 'unstable'].sort(),
     );
     // Only the packet lab can run these.
-    expect([...tours.values()].filter((t) => t.requires === 'packet').map((t) => t.name).sort()).toEqual(['censor-check-packet', 'combat-fairness', 'packet-smoke', 'release-ladder-packet', 'release-profiles-packet', 'release-recovery-packet', 'release-stress-packet']);
+    expect([...tours.values()].filter((t) => t.requires === 'packet').map((t) => t.name).sort()).toEqual(['censor-check-packet', 'combat-fairness', 'coop-beta', 'packet-smoke', 'release-ladder-packet', 'release-profiles-packet', 'release-recovery-packet', 'release-stress-packet']);
     expect(Object.keys(presets)).toContain('broadband');
     // The duel tour: an empty arena, the duellist autopilot, and compensation switched per step.
     expect(tours.get('combat-fairness')).toMatchObject({ mode: 'versus', arena: 'empty', bot: 'duellist' });

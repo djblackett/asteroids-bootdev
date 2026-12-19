@@ -1,0 +1,41 @@
+# systemd unit for running the multiplayer server directly on a VM (no Docker). docs/multiplayer-staging.md, "Without Docker".
+#
+#   sudo useradd --system --home /opt/hull-havoc-mp --shell /usr/sbin/nologin hhmp
+#   sudo install -d -o hhmp /opt/hull-havoc-mp && sudo install -o hhmp dist-mp/server.js /opt/hull-havoc-mp/server.js
+#   sudo install -m 640 -o root -g hhmp mp.env /etc/hull-havoc-mp.env
+#   sudo cp hull-havoc-mp.service /etc/systemd/system/ && sudo systemctl enable --now hull-havoc-mp
+#   journalctl -u hull-havoc-mp -f
+[Unit]
+Description=Hull & Havoc multiplayer server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=hhmp
+EnvironmentFile=/etc/hull-havoc-mp.env
+ExecStart=/usr/bin/node --max-old-space-size=384 /opt/hull-havoc-mp/server.js
+Restart=always
+RestartSec=2
+# A restart drops every room: do not loop on a crash that happens at start-up.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+TimeoutStopSec=10
+LimitNOFILE=8192
+MemoryMax=512M
+# Hardening: the server reads nothing and writes nothing on disk.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -132,7 +132,9 @@ export type ErrorCode =
   | 'wrong_phase'
   | 'rate_limited'
   | 'server_full'
-  | 'resume_failed';
+  | 'resume_failed'
+  | 'mode_disabled'
+  | 'server_error';
 
 export interface MemberInfo {
   /** Public, stable for the life of the seat (also across a resumed connection). Never the secret resume token. */
@@ -185,10 +187,23 @@ export type ServerMessage =
    * `acks`: this server paces snapshots by the client's acknowledgements (`a` on `in`, and `ack`); a client sends them only
    * then. Absent from older servers. `snapshotEvery` is the fastest rate: under congestion snapshots come less often.
    */
-  | { t: 'welcome'; v: number; id: string; token: string; name: string; tickRate: number; snapshotEvery: number; resumed: boolean; acks?: boolean }
+  | {
+      t: 'welcome';
+      v: number;
+      id: string;
+      token: string;
+      name: string;
+      tickRate: number;
+      snapshotEvery: number;
+      resumed: boolean;
+      acks?: boolean;
+      /** The room modes this server offers (absent from older servers, which offer both). Versus is a feature flag, off in production. */
+      modes?: RoomMode[];
+    }
   | { t: 'rooms'; rooms: RoomSummary[] }
   | { t: 'room'; room: RoomInfo; you: string }
-  | { t: 'left'; reason: 'left' | 'removed' }
+  /** `closed`: the server shut the room down (a fault in it); the error that explains comes just before. */
+  | { t: 'left'; reason: 'left' | 'removed' | 'closed' }
   | { t: 'error'; code: ErrorCode; msg: string }
   | { t: 'pong'; c: number; tick: number }
   | SnapshotMessage;

@@ -32,6 +32,8 @@ export interface LobbyModel {
   /** Seconds left before the next round (results), or null. */
   nextRoundIn: number | null;
   inviteLink: string;
+  /** The room modes this server offers (versus is a feature flag that production leaves off). */
+  modes: readonly RoomMode[];
 }
 
 type Child = Node | string | null | undefined | false;
@@ -198,7 +200,7 @@ export class OnlineLobby {
       'div',
       { class: 'hh-panel hh-compact', 'data-screen': 'name' },
       h('h2', { class: 'hh-title', text: 'PLAY ONLINE' }),
-      h('p', { class: 'hh-sub', text: 'Up to 8 ships in one room. Co-op or versus.' }),
+      h('p', { class: 'hh-sub', text: this.tagline(m) }),
       h('label', { class: 'hh-label', for: 'hh-name', text: 'YOUR NAME' }),
       input,
       h(
@@ -209,6 +211,10 @@ export class OnlineLobby {
       ),
       ...this.footer(m),
     );
+  }
+
+  private tagline(m: LobbyModel): string {
+    return m.modes.includes('versus') ? 'Co-op or versus, in a room of friends.' : 'Fly together against the asteroids and UFOs.';
   }
 
   private buildHome(m: LobbyModel): HTMLElement {
@@ -256,8 +262,10 @@ export class OnlineLobby {
       h(
         'div',
         { class: 'hh-row' },
-        toggle('CO-OP', this.createMode === 'coop', () => this.setCreate('coop', this.createPublic, m), 'mode-coop'),
-        toggle('VERSUS', this.createMode === 'versus', () => this.setCreate('versus', this.createPublic, m), 'mode-versus'),
+        // Only the modes the server offers: with one, there is nothing to choose.
+        ...(m.modes.length > 1
+          ? m.modes.map((mode) => toggle(MODE_LABEL[mode], this.createMode === mode, () => this.setCreate(mode, this.createPublic, m), `mode-${mode}`))
+          : []),
         toggle(this.createPublic ? 'LISTED' : 'PRIVATE', this.createPublic, () => this.setCreate(this.createMode, !this.createPublic, m), 'listed'),
       ),
       h('p', { class: 'hh-status', style: 'text-align:left;margin:0', text: MODE_HELP[this.createMode] }),
@@ -301,7 +309,7 @@ export class OnlineLobby {
           member.host && h('span', { class: 'hh-tag', text: 'HOST' }),
           !member.connected && h('span', { class: 'hh-tag hh-away', text: 'RECONNECTING' }),
           extra(member),
-          h('span', { class: 'hh-dim', text: member.wins ? `${member.wins} WIN${member.wins > 1 ? 'S' : ''}` : '' }),
+          h('span', { class: 'hh-dim', text: member.wins && room.mode === 'versus' ? `${member.wins} WIN${member.wins > 1 ? 'S' : ''}` : '' }),
         ),
       ),
     );
@@ -328,15 +336,15 @@ export class OnlineLobby {
 
   private buildRoom(m: LobbyModel): HTMLElement {
     const room = m.room as RoomInfo;
-    const hostRow = m.isHost
+    const hostRow = m.isHost && m.modes.length > 1
       ? h(
           'div',
           { class: 'hh-row' },
-          ...(['coop', 'versus'] as const).map((mode) =>
+          ...m.modes.map((mode) =>
             h('button', { class: 'hh-btn hh-toggle', type: 'button', 'aria-pressed': String(room.mode === mode), 'data-action': `room-${mode}`, onclick: () => this.actions.setMode(mode), text: MODE_LABEL[mode] }),
           ),
         )
-      : h('p', { class: 'hh-status', text: `${MODE_LABEL[room.mode]} · waiting for the host to start` });
+      : h('p', { class: 'hh-status', text: m.isHost ? `${MODE_LABEL[room.mode]} · press START when everyone is here` : `${MODE_LABEL[room.mode]} · waiting for the host to start` });
     const counting = room.phase === 'countdown';
     return h(
       'div',
@@ -346,7 +354,7 @@ export class OnlineLobby {
       this.inviteRow(m),
       h('span', { class: 'hh-label', text: `PLAYERS ${room.members.length}/${room.maxPlayers}` }),
       this.members(m, room),
-      h('span', { class: 'hh-label', text: 'MODE' }),
+      m.modes.length > 1 || !m.isHost ? h('span', { class: 'hh-label', text: 'MODE' }) : null,
       hostRow,
       h('p', { class: 'hh-status', style: 'text-align:left;margin:0', text: MODE_HELP[room.mode] }),
       h(
@@ -364,9 +372,19 @@ export class OnlineLobby {
     const room = m.room as RoomInfo;
     const result = room.lastResult;
     const winner = result?.standings.find((s) => s.id === result.winnerId);
-    const headline = !winner ? 'ROUND OVER' : winner.id === m.you ? 'YOU WIN THE ROUND!' : `${winner.name} WINS THE ROUND`;
+    const team = (result?.standings ?? []).reduce((sum, s) => sum + s.score, 0);
+    const top = result?.standings[0];
+    // Co-op is one team against the field: the headline is the team's score, not a winner.
+    const headline =
+      room.mode === 'coop' ? `TEAM SCORE ${team}` : !winner ? 'ROUND OVER' : winner.id === m.you ? 'YOU WIN THE ROUND!' : `${winner.name} WINS THE ROUND`;
     const why =
-      result?.reason === 'last_ship_standing' ? 'Last ship standing' : room.mode === 'coop' ? 'Every ship is out: best score wins' : 'Every ship is out';
+      result?.reason === 'last_ship_standing'
+        ? 'Last ship standing'
+        : room.mode === 'coop'
+          ? top && result && result.standings.length > 1
+            ? `Every ship is out · top score ${top.name} (${top.score})`
+            : 'Every ship is out'
+          : 'Every ship is out';
     return h(
       'div',
       { class: 'hh-panel', 'data-screen': 'results' },

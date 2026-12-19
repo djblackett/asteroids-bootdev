@@ -23,10 +23,14 @@ function isDev(): boolean {
 /**
  * Where to connect: `?mp=ws://...` on the page, else the build's `VITE_MP_URL`, else the page's own host on port 8790 (the
  * development and LAN setup: `npm run mp:server` next to `npm run dev`, or the server serving the build itself).
+ *
+ * A release build that has a server of its own (`VITE_MP_URL`) ignores `?mp=`: otherwise a link could send its players to any
+ * server, which would see their names and room codes. Development builds, and builds with no server of their own (LAN, the
+ * browser tests), still take it.
  */
-export function multiplayerUrl(place: PlaceLike, built: string | undefined = builtInUrl()): string {
+export function multiplayerUrl(place: PlaceLike, built: string | undefined = builtInUrl(), dev: boolean = isDev()): string {
   const override = new URLSearchParams(place.search).get('mp');
-  if (override && /^wss?:\/\//.test(override)) return override;
+  if (override && /^wss?:\/\//.test(override) && (dev || !built)) return override;
   if (built) return built;
   const scheme = place.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${scheme}//${place.hostname || '127.0.0.1'}:${DEFAULT_MP_PORT}${MP_PATH}`;

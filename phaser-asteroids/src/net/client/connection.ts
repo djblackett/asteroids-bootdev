@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, type ClientMessage, type ErrorCode, type ServerMessage } from '../protocol';
+import { PROTOCOL_VERSION, type ClientMessage, type ErrorCode, type RoomMode, type ServerMessage } from '../protocol';
 
 export type ConnectionState = 'connecting' | 'open' | 'reconnecting' | 'closed';
 
@@ -80,6 +80,8 @@ export class NetConnection {
   resumed = false;
   /** Whether the server paces snapshots by acknowledgements (its welcome said `acks`): only then does the client send them. */
   snapshotAcks = false;
+  /** The room modes the server offers (its welcome's `modes`; both for a server that does not say). */
+  modes: RoomMode[] = ['coop', 'versus'];
 
   private socket: SocketLike | null = null;
   private readonly listeners = new Set<(m: ServerMessage) => void>();
@@ -256,6 +258,7 @@ export class NetConnection {
       this.name = message.name;
       this.resumed = message.resumed;
       this.snapshotAcks = message.acks === true;
+      this.modes = message.modes?.length ? message.modes : ['coop', 'versus'];
       this.attempt = 0;
       if (this.attemptTimer) clearTimeout(this.attemptTimer);
       this.attemptTimer = null;

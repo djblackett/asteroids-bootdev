@@ -1,0 +1,46 @@
+# Staging: the multiplayer server and Caddy (automatic HTTPS) on one small VM. See docs/multiplayer-staging.md.
+#
+#   cp deploy/multiplayer/mp.env.example deploy/multiplayer/mp.env      # edit MP_ALLOWED_ORIGINS and MP_VERSION
+#   MP_DOMAIN=mp-staging.example.com docker compose -f deploy/multiplayer/docker-compose.yml up -d --build
+#
+# Run from the phaser-asteroids directory. Ports 80 and 443 (TCP, and UDP 443 for HTTP/3) must reach the VM; the game port is not published.
+services:
+  mp:
+    build:
+      context: ../..
+      dockerfile: deploy/multiplayer/Dockerfile
+      args:
+        MP_VERSION: ${MP_VERSION:-dev}
+    restart: unless-stopped
+    env_file: mp.env
+    environment:
+      MP_HOST: 0.0.0.0
+    expose:
+      - "8790"
+    mem_limit: 512m
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [mp]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      MP_DOMAIN: ${MP_DOMAIN:?set MP_DOMAIN to the staging host name}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  caddy-data:
+  caddy-config:

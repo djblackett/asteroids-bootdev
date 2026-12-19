@@ -206,6 +206,9 @@ try {
   }
   await enterName(host, names[0]);
   await host.waitForSelector('[data-screen="home"] [data-action="create"]', { timeout: 15000 });
+  // Versus is experimental and the server has it off (MP_VERSUS unset): the lobby offers no choice of mode at all.
+  const modeButtons = await host.evaluate(() => [...document.querySelectorAll('[data-screen="home"] [data-action^="mode-"]')].map((b) => b.getAttribute('data-action')));
+  check('the lobby does not offer VERSUS while the server has it off', modeButtons.length === 0 && !/versus/i.test(await host.evaluate(() => document.querySelector('[data-online-lobby]').textContent)), JSON.stringify(modeButtons));
   await host.click('[data-action="create"]');
   await host.waitForSelector('[data-screen="room"] [data-code]', { timeout: 15000 });
   const code = await host.getAttribute('[data-code]', 'data-code');
@@ -224,6 +227,23 @@ try {
   check('all four browsers list the same four players', rosters.every((r) => JSON.stringify(r.room.members) === JSON.stringify(rosters[0].room.members)), rosters[0].room.members.map((m) => m.name).join(', '));
   check('every player has a unique identity and colour', new Set(rosters[0].room.members.map((m) => m.id)).size === 4 && new Set(rosters[0].room.members.map((m) => m.color)).size === 4);
   check('only the host can start', (await host.$('[data-action="start"]')) !== null && (await guests[0].$('[data-action="start"]')) === null);
+  check('the room offers no mode switch while versus is off', (await host.$('[data-action="room-versus"]')) === null && (await host.$('[data-action="room-coop"]')) === null);
+  // The room holds four (MP_MAX_PLAYERS): a fifth player is refused. This one is a bare WebSocket on purpose: a fifth browser
+  // window would take the focus and the CPU of the four that are being measured. (The lobby's wording is covered by the unit tests.)
+  const fifthAnswer = await new Promise((resolve) => {
+    const ws = new WebSocket(MP);
+    const codes = [];
+    const done = () => { try { ws.close(); } catch {} resolve(codes); };
+    const timer = setTimeout(done, 5000);
+    ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', v: 1, name: 'Eve' }));
+    ws.onmessage = (ev) => {
+      const m = JSON.parse(String(ev.data));
+      if (m.t === 'welcome') ws.send(JSON.stringify({ t: 'join', code: invite.match(/room=([A-Z0-9]+)/i)?.[1] ?? '' }));
+      else if (m.t === 'error') { codes.push(m.code); clearTimeout(timer); done(); }
+    };
+    ws.onerror = done;
+  });
+  check('a fifth player is told the room is full and is not seated', fifthAnswer.includes('room_full') && (await probe(host)).room.members.length === 4, fifthAnswer.join(','));
   await host.screenshot({ path: path.join(outDir, 'online-lobby.png') });
 
   // 3. START: a countdown, then four ships in one world.
@@ -317,6 +337,14 @@ try {
   await host.screenshot({ path: path.join(outDir, 'online-after-leave.png') });
 
   // 7. The host leaves to the title screen and plays a normal single-player game: nothing about it changed.
+  // Escape opens the pause menu only while a round is being flown; between rounds (results, countdown) it acts on the lobby panel,
+  // and after the 15 s wait above the round may have ended, so wait for the next one.
+  try {
+    await waitFor(host, 'a round in progress to pause', () => window.__ONLINE__?.game.room?.phase === 'playing', 30000);
+  } catch (error) {
+    console.log('room at the timeout:', JSON.stringify(await host.evaluate(() => ({ ...window.__ONLINE__?.game.room, members: undefined }))));
+    throw error;
+  }
   await host.keyboard.press('Escape');
   await host.waitForSelector('[data-screen="menu"] [data-action="leave"]', { timeout: 5000 });
   await host.click('[data-action="leave"]');

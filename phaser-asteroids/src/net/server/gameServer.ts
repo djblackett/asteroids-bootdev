@@ -1,5 +1,6 @@
 import { sanitizeNickname } from '../../ranked/nickname';
 import {
+  MAX_PLAYERS_PER_ROOM,
   PROTOCOL_VERSION,
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
@@ -9,6 +10,7 @@ import {
   type ClientMessage,
   type InputPolicy,
   type ErrorCode,
+  type RoomMode,
   type ServerMessage,
 } from '../protocol';
 import { DEFAULT_LAG_COMPENSATION, type LagCompensation } from './compensation';
@@ -64,6 +66,13 @@ export interface ServerOptions {
   outbound?: OutboundPolicy;
   /** Source of randomness for room codes and identities. Default: `crypto.getRandomValues`. */
   randomBytes?: (n: number) => Uint8Array;
+  /** Players per room (default `MAX_PLAYERS_PER_ROOM`; the four-player beta runs with 4). */
+  maxPlayers: number;
+  /**
+   * Whether versus rooms can be made (feature flag; default on here, off in the production host: `MP_VERSUS=1` turns it on).
+   * Off: `create` and `mode` refuse versus, and the welcome offers co-op only.
+   */
+  allowVersus: boolean;
   log?: (line: string) => void;
 }
 
@@ -77,6 +86,8 @@ export const DEFAULT_SERVER_OPTIONS: ServerOptions = {
   maxBacklog: 720,
   maxStrikes: 30,
   timing: {},
+  maxPlayers: MAX_PLAYERS_PER_ROOM,
+  allowVersus: true,
 };
 
 /** How long after a silence its backlog may still be arriving (TCP restarts slowly after a stall). */
@@ -291,11 +302,36 @@ export class GameServer {
     this.tickCount++;
     for (const session of [...this.sessions]) session.tick(this.tickCount);
     for (const room of [...this.rooms.values()]) {
-      room.tick();
+      // A fault in one room must not take the process, and every other room, down with it.
+      try {
+        room.tick();
+      } catch (err) {
+        this.failRoom(room, err);
+        continue;
+      }
       if (room.empty) this.closeRoom(room);
     }
     // Snapshots that could not go when they were made (outbound.ts) go now if they may.
     for (const session of this.sessions) session.flush();
+  }
+
+  /** Rooms closed because their tick threw (a bug): their members are told and sent home; everything else carries on. */
+  roomFaults = 0;
+
+  private failRoom(room: Room, err: unknown): void {
+    this.roomFaults++;
+    this.log(`room ${room.code} failed and was closed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+    for (const member of [...room.members]) {
+      const session = [...this.sessions].find((s) => s.member === member);
+      if (session) {
+        session.send({ t: 'error', code: 'server_error', msg: 'Something went wrong in this room. It was closed; you can make a new one.' });
+        session.send({ t: 'left', reason: 'closed' });
+        session.room = null;
+        session.member = null;
+      }
+      member.link = null;
+    }
+    this.closeRoom(room);
   }
 
   /** Closes every connection (server shutdown). */
@@ -303,10 +339,19 @@ export class GameServer {
     for (const session of [...this.sessions]) session.close(CLOSE_SHUTDOWN, 'server shutting down');
   }
 
-  stats(): { rooms: number; sessions: number; players: number } {
+  stats(): { rooms: number; sessions: number; players: number; playing: number; roomFaults: number } {
     let players = 0;
-    for (const room of this.rooms.values()) players += room.members.length;
-    return { rooms: this.rooms.size, sessions: this.sessions.size, players };
+    let playing = 0;
+    for (const room of this.rooms.values()) {
+      players += room.members.length;
+      if (room.phase === 'playing') playing++;
+    }
+    return { rooms: this.rooms.size, sessions: this.sessions.size, players, playing, roomFaults: this.roomFaults };
+  }
+
+  /** The room modes this server lets anyone make. */
+  get modes(): RoomMode[] {
+    return this.options.allowVersus ? ['coop', 'versus'] : ['coop'];
   }
 
   // --- messages -------------------------------------------------------------------------------------------------------------
@@ -333,6 +378,7 @@ export class GameServer {
         const { room, member } = session;
         if (!room || !member) return session.error('not_in_room', 'You are not in a room.');
         if (!room.isHost(member)) return session.error('not_host', 'Only the host can do that.');
+        if (message.t === 'mode' && !this.modes.includes(message.mode)) return session.error('mode_disabled', 'That game mode is not available on this server.');
         const ok = message.t === 'start' ? room.start() : room.setMode(message.mode);
         if (!ok) session.error('wrong_phase', 'Not now: a round is in progress.');
         return;
@@ -408,12 +454,14 @@ export class GameServer {
       tickRate: SERVER_TICK_RATE,
       snapshotEvery: SNAPSHOT_EVERY_TICKS,
       resumed,
+      modes: this.modes,
       ...(session.outbound.policy === 'fresh' ? { acks: true } : {}),
     };
   }
 
   private create(session: Session, mode: Room['mode'], isPublic: boolean): void {
     if (session.room) return session.error('already_in_room', 'Leave your room first.');
+    if (!this.modes.includes(mode)) return session.error('mode_disabled', 'That game mode is not available on this server.');
     if (this.rooms.size >= this.options.maxRooms) return session.error('server_full', 'No more rooms can be opened right now.');
     let code = '';
     do {
@@ -423,6 +471,8 @@ export class GameServer {
       code,
       mode,
       public: isPublic,
+      maxPlayers: this.options.maxPlayers,
+      log: (line) => this.log(line),
       timing: this.options.timing,
       ...(this.options.inputPolicy ? { inputPolicy: this.options.inputPolicy } : {}),
       lagCompensation: this.options.lagCompensation === undefined ? DEFAULT_LAG_COMPENSATION : this.options.lagCompensation,
@@ -436,7 +486,9 @@ export class GameServer {
   private join(session: Session, code: string): void {
     if (session.room) return session.error('already_in_room', 'Leave your room first.');
     const room = this.rooms.get(code);
-    if (!room) return session.error('room_not_found', `There is no room ${code}.`);
+    // A wrong code counts as a strike (they fade one a second): a few typos cost nothing, but guessing codes to find somebody's
+    // private room gets the connection closed after about thirty tries.
+    if (!room) return session.strike('room_not_found', `There is no room ${code}.`);
     if (room.full) return session.error('room_full', `Room ${code} is full.`);
     this.seat(session, room);
   }

@@ -106,6 +106,8 @@ describe('multiplayer entity lifecycle', () => {
   it('a new round starts a new world: fresh ids, the round number in every snapshot, and every ship back', () => {
     const l = playing(2, 'coop');
     quiet(l.sim);
+    // Somebody flies: rounds follow each other only while somebody plays (see room.ts, `played`).
+    l.clients[0]!.input({ move: 1 });
     ticks(l.server, 4);
     const firstRound = l.clients[0]!.lastSnap();
     expect(firstRound.round).toBe(1);

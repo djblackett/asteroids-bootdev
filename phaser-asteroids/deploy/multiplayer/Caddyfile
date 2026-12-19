@@ -1,0 +1,19 @@
+# Caddy terminates TLS (a certificate is fetched and renewed by itself) and proxies the WebSocket and /health to the game server.
+# Caddy sets X-Forwarded-For to the address it saw, replacing whatever the client sent, so MP_TRUST_PROXY=1 is correct behind it.
+{$MP_DOMAIN} {
+	handle /mp* {
+		reverse_proxy mp:8790 {
+			# A client pings every 2 s; an upstream silent for this long is a dead one.
+			transport http {
+				read_timeout 75s
+				dial_timeout 5s
+			}
+		}
+	}
+	handle /health {
+		reverse_proxy mp:8790
+	}
+	handle {
+		respond "Hull & Havoc multiplayer" 200
+	}
+}

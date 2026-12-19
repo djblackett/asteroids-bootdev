@@ -1,11 +1,15 @@
 # Online multiplayer
 
-Real-time online play for 2 to 8 ships in a room, run by a server that owns the game. Browsers send only what their player is
+Real-time online play for up to 8 ships in a room (the beta runs rooms of 4), run by a server that owns the game. Browsers send only what their player is
 pressing. Everything else (movement, shots, asteroids, UFOs, pickups, collisions, damage, deaths, scores and round results) is
 decided by the server's `GameSim` and sent back as snapshots.
 
-**Status:** works locally and on a LAN. Nothing is deployed. Release builds hide the ONLINE button unless they are built with
-`VITE_MP_URL` (see [Hosting](#hosting)).
+**Status:** works locally and on a LAN. Nothing is deployed. **The first release is a four-player co-op beta**: versus is
+experimental and off by default in the production host (`MP_VERSUS=1` turns it on; it stays in the code, the tests and the lab).
+Release builds hide the ONLINE button unless they are built with `VITE_MP_URL` (see [Hosting](#hosting)). What was audited for the
+beta, what was fixed and what is open: [multiplayer-release.md](multiplayer-release.md); how to host it:
+[multiplayer-staging.md](multiplayer-staging.md); what to test with four people:
+[multiplayer-playtest-checklist.md](multiplayer-playtest-checklist.md).
 
 ## Running it
 
@@ -14,16 +18,24 @@ npm run mp:server     # builds dist-mp/server.js and serves ws://localhost:8790/
 npm run dev           # dev builds always show ONLINE on the title screen
 ```
 
-Open the game in several tabs or browsers. **ONLINE** → enter a name → **CREATE CO-OP** or **CREATE VERSUS**. Others join with the
-4-letter code or the invite link (`?room=CODE`). The host presses **START**.
+Open the game in several tabs or browsers. **ONLINE** → enter a name → **CREATE ROOM** (with `MP_VERSUS=1` the lobby also offers
+VERSUS). Others join with the 4-letter code or the invite link (`?room=CODE`). The host presses **START**. `npm run mp:server`
+as shipped is the production configuration (four seats, co-op only); for the old eight-seat, versus-enabled development server,
+`MP_VERSUS=1 MP_MAX_PLAYERS=8 npm run mp:server`.
 
 | Setting | Where | Default |
 | --- | --- | --- |
 | Server URL the client uses | `?mp=ws://host:port/mp`, else `VITE_MP_URL` at build time | `ws(s)://<page host>:8790/mp` |
 | Show ONLINE in a production build | `VITE_MP_URL` set, or `?online` / `?room=` / `?mp=` in the URL | hidden |
 | Port / bind address | `MP_PORT`, `MP_HOST` | 8790, all interfaces |
-| Allowed page origins | `MP_ALLOWED_ORIGINS` (comma-separated) | any origin |
+| Allowed page origins | `MP_ALLOWED_ORIGINS` (comma-separated) | any origin (the server warns; set it in staging) |
 | Connections per IP | `MP_MAX_PER_IP` | 16 |
+| Reverse proxies in front (client addresses from `X-Forwarded-For`) | `MP_TRUST_PROXY` | 0 |
+| Seats per room (1 to 8) | `MP_MAX_PLAYERS` | 4 |
+| Offer versus rooms (experimental) | `MP_VERSUS=1` | off |
+| Whole-server caps | `MP_MAX_ROOMS`, `MP_MAX_SESSIONS` | 200, 1000 |
+| Stats line in the log, seconds (0 = off) | `MP_STATS_SECONDS` | 60 |
+| Version reported by `/health` | `MP_VERSION` | `dev` |
 | Also serve the built game | `MP_STATIC=dist` (one port for page and socket) | off |
 | Seat kept for a dropped player | `MP_GRACE_SECONDS` | 15 |
 | Results screen | `MP_RESULTS_SECONDS` | 8 |
@@ -80,13 +92,20 @@ browser (OnlineScene)                                server (multiplayer/server.
 
 `lobby → countdown (3 s) → playing → results (8 s) → countdown …`. Each round is a fresh `GameSim` with a new seed.
 
-- **Co-op**: no friendly fire, Revive pickups drop as in local co-op. A player who joins mid-round flies straight away. The round ends
-  when every ship is out; the best score wins.
+- **Co-op**: no friendly fire, Revive pickups drop as in local co-op (each ship has its own lives; a downed player is brought back by
+  a teammate's pickup; there is no shared pool online). A player who joins mid-round flies straight away, and so does one whose
+  connection dropped across a round start and who then resumes. The round ends when every ship is out. The results show the team's
+  score, then each player's own; co-op awards no "wins". A player whose connection drops keeps their ship, protected and flickering,
+  for the seat's grace period (15 s) and for 2 s after they return, so a dropped connection never costs the team lives. Rounds
+  follow each other only while somebody is playing: a round in which nobody touched a control (forgotten tabs still answer pings)
+  ends in the lobby, where the host starts the next one.
 - **Versus**: friendly fire on, 250 points per life you take, 500 to the last ship standing, which ends the round. Mid-round joiners
   spectate until the next round.
 - Ships spawn at the free point (of 8 round the arena) farthest from asteroids, UFOs, UFO shots and other ships.
 - The room closes when its last member leaves. The host is always the earliest-joined member who is still connected, so if the host
   leaves or drops, the role passes on (and comes back if they resume).
+- A room holds `MP_MAX_PLAYERS` seats (4 in the beta); a fifth player is told it is full. Wrong room codes count as protocol strikes
+  (they fade at one a second), so guessing codes to find a private room gets a connection closed after about thirty tries.
 
 ### Netcode
 
@@ -155,14 +174,15 @@ JSON over WebSocket, one message per frame, at most 4096 bytes. Client → serve
 | --- | --- | --- |
 | `hello` | `v`, `name`, `token?`, `k?`, `n?` | must be first, within 5 s; `token` resumes a seat; `k` (16 hex) and `n` order one client's attempts |
 | `list` | | public rooms |
-| `create` | `mode` (`coop` / `versus`), `public` | |
+| `create` | `mode` (`coop` / `versus`), `public` | a mode the server does not offer is refused (`mode_disabled`) |
 | `join` | `code` | 4 letters, no I or O |
 | `leave`, `start`, `mode` | | `start` / `mode`: host only |
 | `in` | `s` (seq of first command), `c` (up to 8 input tuples), `a?`, `v?` | `a`: the newest snapshot tick the client has (when the welcome said `acks`); `v`: the render tick its screen showed when it sampled the first command (to 0.1 tick), for lag compensation |
 | `ack` | `a` | the same acknowledgement on its own, about every 30 ms, while the client sends no inputs (watching, between rounds) |
 | `ping` | `c` (client clock) | |
 
-Server → client: `welcome` (id, resume token, tick rate, `acks?`: acknowledge snapshots), `rooms`, `room` (room info, including `inputPolicy`, and your id), `left`
+Server → client: `welcome` (id, resume token, tick rate, `acks?`: acknowledge snapshots, `modes?`: the room modes on offer, co-op
+only in the beta, which is what the lobby shows), `rooms`, `room` (room info, including `inputPolicy`, and your id), `left`
 (reason), `error` (code, message), `pong`, `snap` (`ack`, `idle` and the world). `idle` and `inputPolicy` are optional, so an older
 client simply ignores them, and a client given no `inputPolicy` assumes `trim`. Snapshot acknowledgements are optional both
 ways: a client sends them only when the welcome carries `acks: true`, and a server without them (or an older client) falls back
@@ -182,7 +202,12 @@ The client can only say what its player is pressing; it cannot set positions, sc
   silence is measured on a real clock, so a server that froze does not punish its players for it.
 - The allowance covers total silence, which is what a TCP stall looks like. A link that trickles for seconds and then floods
   earns none; that client is rate limited and resumes.
-- Handshake timeout 5 s, idle timeout 20 s; caps on sessions (1000), rooms (200), players per room (8), connections per IP (16).
+- Handshake timeout 5 s, idle timeout 20 s; caps on sessions (1000), rooms (200), players per room (`MP_MAX_PLAYERS`), connections per
+  IP (16: behind a reverse proxy this needs `MP_TRUST_PROXY`, or every player shares the proxy's address). HTTP header and request
+  timeouts of 15 s and 30 s.
+- A fault inside one room's tick closes that room and nothing else; an exception while handling one connection's message closes
+  that connection (1011); anything else exits the process for the supervisor to restart (docs/multiplayer-staging.md).
+- A build made with `VITE_MP_URL` ignores `?mp=` in the page's URL, so a link cannot send players to another server.
 - Origin allowlist (`MP_ALLOWED_ORIGINS`), `maxPayload` 4096. Server-to-client frames are compressed (permessage-deflate, a
   13-bit window, about 100 KiB of zlib state per connection; `MP_DEFLATE=0` turns it off). The welcome, which carries the resume
   token, is always sent uncompressed, so the secret never enters the shared compression context.
@@ -217,6 +242,10 @@ npm run test:online        # build + 4 real browsers (Playwright) against a real
   closed with 4005 past 1 MiB; acknowledgements parse, pace, cost no strikes and cannot be forged into anyone else's.
 - `outbound-host`: real sockets: snapshots compressed and the welcome never; the real client acknowledging while flying and
   while watching.
+- `coop`: the four-player beta's lifecycle: lives, revives, round end, joining, leaving and resuming across round starts, host
+  hand-over, the team score, rounds that stop when nobody plays, a dropped player's protected ship.
+- `release`: the versus flag, room capacity, one failing room, addresses behind a proxy, the environment, `/health` and the real
+  host's limits, the client's server choice, room-code guessing.
 
 `scripts/online.mjs` drives four Chromium pages through the real UI: create, join by invite link, start, fly and shoot, then checks
 that all four draw the same world. It also checks that prediction answers in under 3 frames, and covers reload-resume, tab close,
@@ -241,10 +270,12 @@ with or without this work; the baseline comparison is in [test-performance.md](t
 
 ## Hosting
 
-Not decided. The game itself is on Cloudflare Pages, which cannot run this long-lived Node WebSocket server. Two options:
+Staging is specified, not deployed: [multiplayer-staging.md](multiplayer-staging.md) has the requirements, measured resource use,
+environment, secure-WebSocket setup, logging, health checks and hosting options, with files in `deploy/multiplayer/`. The game page
+stays a static site (GitHub Pages today), which cannot run this long-lived Node WebSocket server. Two options:
 
-- **A small VM or container** running `node dist-mp/server.js` behind TLS (`wss://`), with `MP_ALLOWED_ORIGINS` set to the game's
-  origins. This is the least work: the server is ready as it is.
+- **A small VM or container** running `node dist-mp/server.js` (one self-contained file from `npm run mp:build`) behind TLS
+  (`wss://`), with `MP_ALLOWED_ORIGINS` set to the game's origins. The least work, and the choice for the beta.
 - **Cloudflare Durable Objects**, one object per room. `GameServer` and `Room` don't depend on `ws`; they talk through a small
   `Transport` interface. But the tick pump and session routing would need porting, and Durable Object pricing for a 60 Hz loop needs
   checking.

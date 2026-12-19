@@ -1,0 +1,72 @@
+{
+  "name": "coop-beta",
+  "title": "Co-op beta: four players on four different home connections",
+  "description": "The release check for the four-player co-op beta (docs/multiplayer-release.md). Real packet impairment (netem), a different connection for every player, ships that can really be lost (run with --mortal: rounds end, results show, the next round starts, Revive pickups drop), and the events a night of play brings: an evening-peak slowdown, a teammate dropping inside the seat grace, the host dropping past it (the host role passes on), one player going dark for a moment, everyone losing the network for a few seconds. Co-op only; nothing here is a stress matrix.",
+  "requires": "packet",
+  "mode": "coop",
+  "seed": 808,
+  "settleSeconds": 3,
+  "steps": [
+    {
+      "title": "Four homes: fibre, cable, Wi-Fi, a phone on 4G",
+      "seconds": 75,
+      "set": [
+        "net all packet latency=20 jitter=3",
+        "net p1 packet latency=8 jitter=1",
+        "net p2 packet latency=20 jitter=4",
+        "net p3 packet latency=25 jitter=20 loss=1 burst=3",
+        "net p4 up packet latency=60 jitter=30 loss=1 bw=2m",
+        "net p4 down packet latency=50 jitter=30 loss=1 bw=8m"
+      ]
+    },
+    {
+      "title": "Evening peak: the Wi-Fi and the phone get worse",
+      "seconds": 60,
+      "set": [
+        "net all packet latency=20 jitter=3",
+        "net p1 packet latency=8 jitter=1",
+        "net p2 packet latency=25 jitter=8",
+        "net p3 packet latency=35 jitter=30 loss=2 burst=3",
+        "net p4 up packet latency=80 jitter=40 loss=3 bw=1m",
+        "net p4 down packet latency=70 jitter=40 loss=3 bw=4m"
+      ]
+    },
+    {
+      "title": "A teammate (P3) loses the network for 8 s, inside the 15 s seat grace",
+      "seconds": 35,
+      "set": ["net all packet latency=20 jitter=3", "net p1 packet latency=8 jitter=1", "net p3 packet latency=25 jitter=20 loss=1 burst=3"],
+      "events": [{ "at": 6, "do": "drop p3 8" }]
+    },
+    {
+      "title": "The host (P1) loses the network for 25 s, past the grace: the host role passes on",
+      "seconds": 55,
+      "set": ["net all packet latency=20 jitter=3", "net p1 packet latency=8 jitter=1", "net p3 packet latency=25 jitter=20 loss=1 burst=3"],
+      "events": [{ "at": 6, "do": "drop p1 25" }]
+    },
+    {
+      "title": "P4 loses every packet for 5 s with the connection open (a tunnel, a lock screen)",
+      "seconds": 30,
+      "set": ["net all packet latency=20 jitter=3", "net p1 packet latency=8 jitter=1", "net p3 packet latency=25 jitter=20 loss=1 burst=3"],
+      "events": [{ "at": 6, "do": "blackout p4 5" }]
+    },
+    {
+      "title": "Everyone loses the network for 4 s (a server-side blip)",
+      "seconds": 40,
+      "set": ["net all packet latency=20 jitter=3", "net p1 packet latency=8 jitter=1"],
+      "events": [{ "at": 6, "do": "blackout all 4" }]
+    },
+    {
+      "title": "Recovery: the same four homes, as at the start",
+      "seconds": 40,
+      "settleSeconds": 0,
+      "set": [
+        "net all packet latency=20 jitter=3",
+        "net p1 packet latency=8 jitter=1",
+        "net p2 packet latency=20 jitter=4",
+        "net p3 packet latency=25 jitter=20 loss=1 burst=3",
+        "net p4 up packet latency=60 jitter=30 loss=1 bw=2m",
+        "net p4 down packet latency=50 jitter=30 loss=1 bw=8m"
+      ]
+    }
+  ]
+}

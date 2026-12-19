@@ -33,6 +33,8 @@ import { snapshotFrame, type SnapshotOffer } from './outbound';
 
 /** Versus: what a ship earns for costing another ship a life with a shot or the Laser Beam. */
 export const SHIP_KILL_POINTS = 250;
+/** Co-op: seconds of protection a player keeps after resuming a seat they were away from. */
+export const AWAY_RETURN_PROTECTION = 2;
 /** Versus: the bonus for being the last ship flying when a round ends. */
 export const LAST_STANDING_BONUS = 500;
 
@@ -131,6 +133,15 @@ export interface RoomInit {
   inputPolicy?: InputPolicy;
   /** Ship-versus-ship lag compensation (default none here; a `GameServer` passes its own, compensation.ts). */
   lagCompensation?: LagCompensation | null;
+  /** Seats in the room (default `MAX_PLAYERS_PER_ROOM`). */
+  maxPlayers?: number;
+  /** One line per notable event (joins, drops, rounds), for the operator's log. Names are sanitised; no tokens, no addresses. */
+  log?: (line: string) => void;
+}
+
+/** Whether a command presses anything or steers (a ship left alone sends all zeros). */
+function isTouch(input: PlayerInput): boolean {
+  return input.rotate !== 0 || input.move !== 0 || input.shoot || input.laser || input.boost || input.steer !== undefined;
 }
 
 /** A violation the caller should count against the connection. */
@@ -147,6 +158,7 @@ export type InputVerdict = 'ok' | 'ignored' | 'violation';
 export class Room {
   readonly code: string;
   readonly public: boolean;
+  readonly maxPlayers: number;
   mode: RoomMode;
   phase: RoomPhase = 'lobby';
   round = 0;
@@ -162,6 +174,8 @@ export class Room {
   lagCompensation: LagCompensation | null;
 
   private readonly timing: RoomTiming;
+  private readonly logLine: ((line: string) => void) | undefined;
+  private lastHostId = '';
   private readonly seed: number | undefined;
   private readonly random: () => number;
   private encoder = new SnapshotEncoder();
@@ -170,11 +184,15 @@ export class Room {
   private shipsAtStart = 0;
   private joinCounter = 0;
   private dirty = false;
+  /** Whether anybody touched a control this round. A round nobody played does not lead to another (see `tick`). */
+  private played = false;
 
   constructor(init: RoomInit) {
     this.code = init.code;
     this.mode = init.mode;
     this.public = init.public;
+    this.maxPlayers = Math.max(1, Math.min(MAX_PLAYERS_PER_ROOM, init.maxPlayers ?? MAX_PLAYERS_PER_ROOM));
+    this.logLine = init.log;
     this.timing = { ...DEFAULT_TIMING, ...init.timing };
     this.seed = init.seed;
     this.random = init.random ?? Math.random;
@@ -194,11 +212,15 @@ export class Room {
   }
 
   get full(): boolean {
-    return this.members.length >= MAX_PLAYERS_PER_ROOM;
+    return this.members.length >= this.maxPlayers;
   }
 
   get empty(): boolean {
     return this.members.length === 0;
+  }
+
+  private note(line: string): void {
+    this.logLine?.(`room ${this.code}: ${line}`);
   }
 
   memberById(id: string): Member | undefined {
@@ -216,6 +238,7 @@ export class Room {
     this.members.push(member);
     if (this.phase === 'playing' && this.mode === 'coop') this.giveShip(member);
     this.dirty = true;
+    this.note(`${name} joined (${this.members.length}/${this.maxPlayers})`);
     return member;
   }
 
@@ -226,6 +249,7 @@ export class Room {
     this.members.splice(index, 1);
     if (member.ship !== null && this.sim) this.pendingEvents.push(...this.sim.removePlayer(member.ship));
     member.ship = null;
+    this.note(`${member.name} ${reason === 'left' ? 'left' : 'lost their seat (away too long)'} (${this.members.length} remain)`);
     member.link?.send({ t: 'left', reason });
     member.link = null;
     if (this.members.length === 0) {
@@ -244,6 +268,22 @@ export class Room {
     member.disconnectedAt = this.tickCount;
     this.clearInput(member);
     this.dirty = true;
+    this.note(`${member.name} dropped`);
+    this.protectAway(member);
+  }
+
+  /**
+   * Co-op: a ship nobody is flying is protected for the whole grace period (shown flickering, like a respawn). A dropped
+   * connection should not cost the team the lives the ship would lose drifting in the field: in the lab's four-home tour a player
+   * who was away for 8 s came back with two of their three lives gone. The protection is only for the seat's grace; it also ends
+   * `AWAY_RETURN_PROTECTION` seconds after they come back. Versus is left as it was (there, going away would be a way to be safe).
+   */
+  private protectAway(member: Member): void {
+    if (this.mode !== 'coop' || !this.sim || member.ship === null) return;
+    const ship = this.sim.playerByNumber(member.ship);
+    if (!ship || ship.lives <= 0) return;
+    ship.isRespawning = true;
+    ship.respawnTimer = Math.max(ship.respawnTimer, this.timing.disconnectGraceTicks / SERVER_TICK_RATE + 1);
   }
 
   /** A dropped member is back on a new connection, with everything they had. */
@@ -254,7 +294,15 @@ export class Room {
     // The new connection numbers its inputs from scratch.
     member.lastSeq = -1;
     member.ack = -1;
+    // Dropped while a round was beginning, so it began without them: in co-op they join it now, as a newcomer would.
+    if (this.phase === 'playing' && this.mode === 'coop' && member.ship === null) this.giveShip(member);
+    else if (this.mode === 'coop' && this.sim && member.ship !== null) {
+      // The protection given while away shrinks to a moment to find their bearings.
+      const ship = this.sim.playerByNumber(member.ship);
+      if (ship?.isRespawning) ship.respawnTimer = Math.min(ship.respawnTimer, AWAY_RETURN_PROTECTION);
+    }
     this.dirty = true;
+    this.note(`${member.name} resumed`);
   }
 
   // --- host commands ----------------------------------------------------------------------------------------------------------
@@ -294,6 +342,7 @@ export class Room {
       if (seq <= member.lastSeq) return;
       const input = decodeInput(tuple);
       if (!input) return;
+      if (!this.played && this.phase === 'playing' && isTouch(input)) this.played = true;
       // Commands are sampled a tick apart, so the screen each one was made by is a tick later than the one before.
       member.queue.push(view === undefined ? { seq, input } : { seq, input, view: view + i });
       member.lastSeq = seq;
@@ -378,7 +427,9 @@ export class Room {
       case 'results':
         this.sim?.stepAll(FIXED_DT, []);
         if (--this.phaseTicks <= 0) {
-          if (this.members.some((m) => m.connected)) this.beginCountdown();
+          // Rounds follow each other while somebody is playing. Connected tabs nobody is flying (forgotten, or backgrounded: they
+          // still answer pings) would otherwise keep a room simulating for ever: it waits in the lobby for the host instead.
+          if (this.members.some((m) => m.connected) && this.played) this.beginCountdown();
           else this.toLobby();
         }
         break;
@@ -407,6 +458,7 @@ export class Room {
   }
 
   private toLobby(): void {
+    if (this.members.length > 0 && !this.played) this.note('nobody played that round: waiting in the lobby');
     this.phase = 'lobby';
     this.sim = null;
     for (const m of this.members) m.ship = null;
@@ -415,6 +467,7 @@ export class Room {
 
   private beginRound(): void {
     this.round++;
+    this.played = false;
     const versus = this.mode === 'versus';
     const seed = this.seed !== undefined ? (this.seed + this.round) >>> 0 : Math.floor(this.random() * 2 ** 32) >>> 0;
     this.sim = new GameSim({
@@ -434,6 +487,7 @@ export class Room {
       if (member.connected) this.giveShip(member);
     }
     this.shipsAtStart = this.sim.players.length;
+    this.note(`round ${this.round} started: ${this.mode}, ${this.shipsAtStart} ship${this.shipsAtStart === 1 ? '' : 's'}, ${this.members.length} seated`);
     this.phase = 'playing';
     this.phaseTicks = 0;
     this.dirty = true;
@@ -491,7 +545,8 @@ export class Room {
       .map(({ p, m }) => ({ id: m.id, name: m.name, color: m.color, score: p.score, survived: p.lives > 0 }))
       .sort((a, b) => Number(b.survived && this.mode === 'versus') - Number(a.survived && this.mode === 'versus') || b.score - a.score);
     const winner = standings[0] ?? null;
-    if (winner) {
+    // Co-op is one team: "winning" a round is a versus idea, and the list of wins would only invite arguments.
+    if (winner && this.mode === 'versus') {
       const member = this.memberById(winner.id);
       if (member) member.wins++;
     }
@@ -504,6 +559,7 @@ export class Room {
     this.phase = 'results';
     this.phaseTicks = this.timing.resultsTicks;
     this.dirty = true;
+    this.note(`round ${this.round} over: ${this.lastResult.reason}, team score ${standings.reduce((sum, s) => sum + s.score, 0)}, ${Math.round(sim.time)} s`);
   }
 
   // --- what clients see -----------------------------------------------------------------------------------------------------
@@ -517,7 +573,7 @@ export class Room {
       public: this.public,
       round: this.round,
       phaseTicks: Math.max(0, this.phaseTicks),
-      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      maxPlayers: this.maxPlayers,
       lastResult: this.lastResult,
       inputPolicy: this.inputPolicy,
       members: this.members.map((m): MemberInfo => ({
@@ -538,7 +594,7 @@ export class Room {
       mode: this.mode,
       phase: this.phase,
       players: this.members.length,
-      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      maxPlayers: this.maxPlayers,
       host: this.host?.name ?? '',
     };
   }
@@ -546,6 +602,11 @@ export class Room {
   /** Sends the room's state to every connected member now (membership, phase, host, results). */
   broadcastInfo(): void {
     const room = this.info();
+    const host = room.members.find((m) => m.host);
+    if (host && host.id !== this.lastHostId) {
+      if (this.lastHostId) this.note(`${host.name} is now the host`);
+      this.lastHostId = host.id;
+    }
     for (const m of this.members) m.link?.send({ t: 'room', room, you: m.id });
   }
 

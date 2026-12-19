@@ -579,6 +579,7 @@ export class OnlineScene extends Phaser.Scene {
       isHost: online?.isHost ?? false,
       nextRoundIn: room?.phase === 'results' ? Math.max(1, Math.ceil(this.phaseSecondsLeft(room.phaseTicks))) : null,
       inviteLink: room ? inviteLink(window.location.href, room.code) : '',
+      modes: this.conn?.modes ?? ['coop'],
     };
   }
 }
