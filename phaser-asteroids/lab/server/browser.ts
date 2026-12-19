@@ -58,8 +58,9 @@ export function remoteFlags(url: string): string[] {
  * nothing, so every lab page would measure nothing. Shown, Chrome takes the foreground for itself, whatever it is told, even when
  * started minimized: the keyboard of whoever is typing goes to the lab. So the launcher notes the window that had the foreground,
  * starts Chrome shown, gives the foreground straight back when Chrome takes it (attached to the input of Chrome's thread, as
- * Windows requires; within about 50 ms), and sends Chrome's window behind every other. Covered, it keeps drawing
- * (`--disable-backgrounding-occluded-windows`); only minimizing stops it. The launcher waits for Chrome, so the lab still learns
+ * Windows requires; within about 50 ms), sends Chrome's window behind every other and moves it past the right edge of every
+ * screen, so it is never seen. Covered or off-screen, it keeps drawing (`--disable-backgrounding-occluded-windows`); only
+ * minimizing stops it. The launcher waits for Chrome, so the lab still learns
  * when the window is closed. (Ending the launcher does not end Chrome: `close` stops it by its profile.)
  */
 const LAUNCHER = `
@@ -78,6 +79,14 @@ public static class HhLabLaunch {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out int pid);
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+
+  // Past the right edge of the whole desktop (every monitor), behind every other window, never activated.
+  static void Hide(IntPtr w) {
+    if (w == IntPtr.Zero) return;
+    int right = GetSystemMetrics(76) + GetSystemMetrics(78); // SM_XVIRTUALSCREEN + SM_CXVIRTUALSCREEN
+    SetWindowPos(w, (IntPtr)1, right + 200, 0, 0, 0, 0x11); // HWND_BOTTOM; SWP_NOSIZE | SWP_NOACTIVATE
+  }
 
   public static void Run(string app, string command) {
     IntPtr before = GetForegroundWindow();
@@ -99,10 +108,10 @@ public static class HhLabLaunch {
           AttachThreadInput(me, thread, false);
           givenBack++;
         }
-        SetWindowPos(front, (IntPtr)1, 0, 0, 0, 0, 0x13); // HWND_BOTTOM; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        Hide(front);
         placed = true;
       }
-      if (!placed) { chrome.Refresh(); if (chrome.MainWindowHandle != IntPtr.Zero) { SetWindowPos(chrome.MainWindowHandle, (IntPtr)1, 0, 0, 0, 0, 0x13); } }
+      if (!placed) { chrome.Refresh(); Hide(chrome.MainWindowHandle); }
     }
     chrome.WaitForExit();
   }

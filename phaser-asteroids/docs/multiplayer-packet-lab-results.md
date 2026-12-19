@@ -15,9 +15,9 @@ How to read it:
   by bounded prediction; **drawn p50**, how far behind the server the others were drawn (ms; 100 to 105 on a clean link);
   **underrun**, share of frames drawn past the newest snapshot and the longest such stretch (ms); **jumps**, visible jumps of other
   ships per minute; **err p95**, drawn position of others against the server's truth at the drawn tick (px).
-- **Longest underrun** in rows with an outage, a dropout or a collapsed link: reports before the last run recorded 0 for an
-  underrun cut short by a reconnect or still going at the end of the step (fixed in `lab/web/probe.ts`), so those means are
-  understated. The last run's own values are quoted in the write-up.
+- **Longest underrun** in rows with an outage, a dropout or a collapsed link: reports before run 6 recorded 0 for an underrun
+  cut short by a reconnect or still going at the end of the step (fixed in `lab/web/probe.ts`), so those means are understated.
+  The values from run 6 and the 2026-12-19 stress rerun are quoted in the write-up.
 - The stream layer cannot lose anything and the message layer has no bursts or packet-level timing: their rows for a loss step
   show the same configured delay with the loss left out (stream) or applied to whole messages (message).
 
@@ -98,25 +98,25 @@ How to read it:
 
 | step | layer | runs | rtt | gap p99 | gap max | loss ↓% | retx ↓% | lost /min | corr /min | corr max px | held % | drawn p50 | underrun % | underrun max | jumps /min | err p95 px |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Barely usable | packet | 5 | 2303 | 1269 | 1834 | 9.44 | 12.0 | 0.00 | 60.1 | 204 | 89.3 | 97.4 | 99.7 | 5610 | 25.9 | 289 |
-| Barely usable | message | 4 | 479 | 190 | 236 | 0.00 | 0.00 | 359 | 139 | 54.9 | 0.00 | 215 | 0.63 | 50.2 | 27.2 | 5.22 |
-| Barely usable | stream | 3 (+1d) | 488 | 180 | 228 | 0.00 | 0.00 | 0.00 | 41.9 | 11.9 | 0.00 | 214 | 1.18 | 79.6 | 50.5 | 4.94 |
-| Half-second round trip | packet | 3 (+2d) | 5912 | 284 | 465 | 0.00 | 0.05 | 0.00 | 607 | 224 | 31.7 | 115 | 23.6 | 31415 | 133 | 9.25 |
-| Half-second round trip | message | 4 | 529 | 67.7 | 81.0 | 0.00 | 0.00 | 0.00 | 7.49 | 5.16 | 0.00 | 107 | 0.00 | 0.00 | 1.38 | 5.25 |
-| Half-second round trip | stream | 2 (+2d) | 537 | 67.4 | 102 | 0.00 | 0.00 | 0.00 | 11.2 | 3.75 | 0.00 | 108 | 0.11 | 22.9 | 0.00 | 6.02 |
-| 10% loss | packet | 4 (+1d) | 1724 | 263 | 574 | 9.96 | 11.1 | 0.00 | 345 | 208 | 39.7 | 191 | 72.5 | 7080 | 137 | 189 |
-| 10% loss | message | 3 (+1d) | 180 | 78.8 | 118 | 0.00 | 0.00 | 351 | 103 | 38.3 | 0.00 | 102 | 0.07 | 17.9 | 0.00 | 7.53 |
-| 10% loss | stream | 4 | 177 | 42.9 | 79.0 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 104 | 0.08 | 10.9 | 0.00 | 7.87 |
-| Bandwidth below the game's need | packet | 4 (+1d) | 4857 | 83.4 | 94.3 | 0.00 | 0.00 | 0.00 | 420 | 213 | 89.3 | 48.5 | 100 | 0.00 | 80.3 | 235 |
-| Bandwidth below the game's need | message | 4 | 2925 | 79.7 | 102 | 0.00 | 0.00 | 0.00 | 639 | 148 | 80.2 | 50.6 | 100 | 0.00 | 4.10 | 366 |
-| Bandwidth below the game's need | stream | 3 (+1d) | 2783 | 494 | 1749 | 0.00 | 0.00 | 0.00 | 756 | 203 | 81.1 | 134 | 99.3 | 18070 | 53.7 | 317 |
-| A 5 s outage | packet | 3 (+2d) | 2412 | 36.6 | 7985 | 2.53 | 4.74 | 0.00 | 6.66 | 105 | 28.6 | 101 | 29.9 | 8060 | 0.55 | 123 |
-| A 5 s outage | message | 1 (+3d) | 1718 | 38.0 | 5051 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 17.6 | 108 | 18.3 | 4954 | 0.00 | 9.50 |
-| A 5 s outage | stream | 1 (+3d) | 1797 | 45.6 | 5041 | 0.00 | 0.00 | 0.00 | 5.00 | 19.4 | 17.6 | 102 | 20.2 | 5011 | 8.88 | 14.6 |
+| Barely usable | packet | 6 | 2223 | 1324 | 1845 | 9.58 | 12.4 | 0.00 | 58.4 | 200 | 89.8 | 101 | 99.7 | 9576 | 24.5 | 297 |
+| Barely usable | message | 5 | 474 | 189 | 234 | 0.00 | 0.04 | 359 | 137 | 55.3 | 0.00 | 216 | 0.66 | 51.2 | 28.0 | 5.39 |
+| Barely usable | stream | 4 (+1d) | 487 | 180 | 228 | 0.00 | 0.00 | 0.00 | 41.0 | 12.2 | 0.00 | 213 | 0.98 | 67.6 | 47.7 | 4.86 |
+| Half-second round trip | packet | 4 (+2d) | 5942 | 268 | 446 | 0.00 | 0.07 | 0.00 | 581 | 236 | 31.0 | 121 | 22.4 | 30843 | 130 | 8.49 |
+| Half-second round trip | message | 5 | 529 | 67.7 | 79.8 | 0.00 | 0.00 | 0.00 | 8.10 | 5.25 | 0.00 | 106 | 0.00 | 0.00 | 1.10 | 5.19 |
+| Half-second round trip | stream | 3 (+2d) | 537 | 67.3 | 92.1 | 0.00 | 0.00 | 0.00 | 10.8 | 53.8 | 0.32 | 107 | 0.08 | 15.3 | 0.00 | 5.55 |
+| 10% loss | packet | 5 (+1d) | 1802 | 269 | 563 | 10.0 | 11.1 | 0.00 | 352 | 208 | 43.1 | 184 | 75.3 | 9541 | 142 | 211 |
+| 10% loss | message | 4 (+1d) | 179 | 78.5 | 118 | 0.00 | 0.00 | 351 | 98.8 | 35.4 | 0.00 | 102 | 0.07 | 17.5 | 0.00 | 7.29 |
+| 10% loss | stream | 5 | 177 | 42.5 | 71.8 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 103 | 0.06 | 8.71 | 0.00 | 7.75 |
+| Bandwidth below the game's need | packet | 5 (+1d) | 4869 | 83.2 | 92.3 | 0.00 | 0.00 | 0.00 | 368 | 210 | 89.2 | 42.6 | 100 | 5878 | 64.3 | 209 |
+| Bandwidth below the game's need | message | 5 | 3142 | 87.7 | 106 | 0.00 | 0.00 | 0.00 | 662 | 190 | 83.0 | 46.3 | 100 | 5932 | 4.96 | 398 |
+| Bandwidth below the game's need | stream | 4 (+1d) | 2748 | 387 | 1749 | 0.00 | 0.00 | 0.00 | 746 | 195 | 80.1 | 132 | 99.3 | 19762 | 52.1 | 306 |
+| A 5 s outage | packet | 4 (+2d) | 2510 | 36.6 | 7023 | 2.35 | 7.58 | 0.00 | 5.13 | 83.2 | 28.8 | 101 | 30.1 | 8040 | 0.69 | 99.0 |
+| A 5 s outage | message | 2 (+3d) | 1844 | 37.8 | 5036 | 0.00 | 0.00 | 0.00 | 0.28 | 4.66 | 17.4 | 105 | 18.2 | 4945 | 0.00 | 10.7 |
+| A 5 s outage | stream | 2 (+3d) | 1657 | 40.9 | 5031 | 0.00 | 0.00 | 0.00 | 5.84 | 12.5 | 17.5 | 103 | 19.2 | 4953 | 4.44 | 14.4 |
 
 ## Reports pooled
 
-Run 1 (17:13 to 17:37 UTC, quiet machine, older rule: a step was DISTURBED by any 100 ms stall); stress tours of runs 2 and 3 (busy machine, older rule); runs 4 and 5 (19:28 to 20:45 UTC, censoring rule); run 6 (20:55 to 21:09 UTC, censoring rule and the fixed underrun probe; its stress tour was stopped part-way and only its clean steps count). Run 2 and 3 ladders and profiles are left out: run 2 profiles had a leftover browser holding duplicate seats, and most of the rest was DISTURBED.
+Run 1 (17:13 to 17:37 UTC, quiet machine, older rule: a step was DISTURBED by any 100 ms stall); stress tours of runs 2 and 3 (busy machine, older rule); runs 4 and 5 (19:28 to 20:45 UTC, censoring rule); run 6 (20:55 to 21:09 UTC, censoring rule and the fixed underrun probe; its stress tour was stopped part-way and only its clean steps count); run 7 (2026-12-19, 06:18 to 06:27 UTC, the stress tour at all three layers with the fixed probe and the browser window off-screen; every step clean). Run 2 and 3 ladders and profiles are left out: run 2 profiles had a leftover browser holding duplicate seats, and most of the rest was DISTURBED.
 
 - `2026-12-17T17-13-26-959Z-release-ladder-packet-bounded-catchup-hybrid`
 - `2026-12-17T17-19-13-929Z-release-ladder-message-bounded-catchup-hybrid`
@@ -152,3 +152,6 @@ Run 1 (17:13 to 17:37 UTC, quiet machine, older rule: a step was DISTURBED by an
 - `2026-12-17T20-59-33-332Z-release-profiles-message-bounded-catchup-hybrid`
 - `2026-12-17T21-03-41-406Z-release-profiles-stream-bounded-catchup-hybrid`
 - `2026-12-17T21-06-34-220Z-release-stress-packet-bounded-catchup-hybrid`
+- `2026-12-19T06-18-32-333Z-release-stress-packet-bounded-catchup-hybrid`
+- `2026-12-19T06-21-24-638Z-release-stress-message-bounded-catchup-hybrid`
+- `2026-12-19T06-24-18-578Z-release-stress-stream-bounded-catchup-hybrid`

@@ -11,7 +11,7 @@ show side by side under the release tours.
 
 ## Results
 
-Measured on 2026-12-17 with the default prediction (`bounded`, `catchup` inputs) and interpolation (`hybrid`), four bot clients,
+Measured on 2026-12-17 (stress tour rerun on 2026-12-19) with the default prediction (`bounded`, `catchup` inputs) and interpolation (`hybrid`), four bot clients,
 25 to 30 s a step. Every number below is a mean over clean runs (one to five per step; how many is in the
 [pooled tables](multiplayer-packet-lab-results.md)), read against the noise floor in [Noise](#noise).
 
@@ -41,13 +41,16 @@ Measured on 2026-12-17 with the default prediction (`bounded`, `catchup` inputs)
    rate the same profiles as nearly clean.
 5. **Dropouts cost more than their length at the packet layer.** A 3 s dropout froze the others for about 3.6 s (message layer
    2.4 s, stream 2.2 s): after the link returns, TCP waits out its backed-off retransmission timer. Two 1 s dropouts froze them for
-   1.0 to 1.6 s each (message 1.0 s, stream 0.25 s).
+   1.0 to 1.6 s each (message 1.0 s, stream 0.25 s). A 5 s outage froze them for 7.4 to 8.4 s at the packet layer and 4.9 to
+   5.0 s at the others.
 6. **Below the game's bandwidth, play collapses and does not come back when the link does.** The game sends each player about
    465 kbit/s (30 snapshots a second of about 1.9 KB). When TCP cannot carry that, because of heavy loss (5 to 10 %) or a slow
    link, the server keeps writing and the snapshots queue in its socket's send buffer. TCP's own round trip stays at the link's
    (88 ms at 10 % loss) while snapshots arrive 3 to 13 s old. In the stress tour, the step after "Barely usable" is a clean
-   500 ms link, yet it began with an underrun of 30 to 38 s while the backlog drained. The message and stream layers show
-   "Barely usable" as playable (under 1.2 % underruns). This is a send policy in the game server, outside the prediction and
+   500 ms link, yet it began with an underrun of 19 to 38 s while the backlog drained. With the fixed probe (2026-12-19 rerun),
+   the others froze for the whole 30 s of "Barely usable" and of "Bandwidth below the game's need" (longest underrun 25 to 30 s,
+   at every layer for the bandwidth step), and for up to 19 s at 10 % loss. The message and stream layers show "Barely usable" as
+   playable (under 1.2 % underruns). This is a send policy in the game server, outside the prediction and
    interpolation code, and it is not changed here: a server that skips snapshots for a client whose socket is backed up
    (bounded send buffer, `TCP_NOTSENT_LOWAT`, newest snapshot only) would turn a backlog of seconds into the link's own delay.
 
@@ -89,8 +92,9 @@ For a release, the largest gains are in that order: loss handling over TCP (a da
   between them before using that step for anything else.
 - The game's RTT figure under jitter is not monotonic in the setting (15 ms gave 123 ms, 30 ms gave 102 ms, at every layer);
   judge jitter by snapshot gaps and outcomes.
-- Longest underrun for outages and collapsed links is from the last run only: earlier reports recorded 0 for an underrun cut
-  short by a reconnect or still going when the step ended (fixed in `lab/web/probe.ts`).
+- Longest underrun for outages and collapsed links comes from run 6 and the 2026-12-19 stress rerun only: earlier reports
+  recorded 0 for an underrun cut short by a reconnect or still going when the step ended (fixed in `lab/web/probe.ts`), so the
+  pooled means in those rows understate it.
 - Four bot clients on one machine with one shared browser; human play, other browsers and other machines are not covered.
 
 ## Running it
