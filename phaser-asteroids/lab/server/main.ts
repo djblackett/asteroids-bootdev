@@ -13,6 +13,11 @@
  * catchup) and --interpolation <strategy> (every client; default hybrid). `--prediction legacy --input-policy trim` is the
  * netcode before docs/multiplayer-prediction.md; `--interpolation fixed`, the drawing of others before
  * docs/multiplayer-interpolation.md.
+ *
+ * And --outbound legacy|fresh (the server's snapshot sending; default fresh) and --deflate on|off (default on):
+ * `--outbound legacy --deflate off` is the server before docs/multiplayer-congestion.md. In the packet lab a packet-layer tour
+ * connects the players straight to the server (direct mode), so its congestion handling meets the real congested socket;
+ * --proxied keeps the relays in between, as every tour had before.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -23,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { isPredictionStrategy, PREDICTION_STRATEGY_NAMES } from '../../src/net/client/prediction';
 import { INTERPOLATION_STRATEGY_NAMES, isInterpolationStrategy } from '../../src/net/client/interpolation';
 import { INPUT_POLICIES, type InputPolicy } from '../../src/net/protocol';
+import { DEFAULT_OUTBOUND_POLICY, OUTBOUND_POLICIES, type OutboundPolicy } from '../../src/net/server/outbound';
 import { HELP } from '../shared/commands';
 import { VIEWPORT, openBrowser, type LabBrowser } from './browser';
 import { compareMarkdown, type Report } from './recorder';
@@ -40,7 +46,16 @@ const value = (name: string): string | undefined => {
 };
 
 /** Flags that take a value: their values are not tour names. */
-const VALUED = new Set(['--prediction', '--input-policy', '--interpolation', '--tour', '--seed', '--mode', '--port', '--proxy-port', '--public-host']);
+const VALUED = new Set(['--prediction', '--input-policy', '--interpolation', '--tour', '--seed', '--mode', '--port', '--proxy-port', '--public-host', '--outbound', '--deflate']);
+
+/** The server's side of a run: its outbound policy and compression. */
+function serverChoice(): { outbound: OutboundPolicy; deflate: boolean } {
+  const outbound = value('outbound') ?? DEFAULT_OUTBOUND_POLICY;
+  if (!(OUTBOUND_POLICIES as readonly string[]).includes(outbound)) throw new Error(`--outbound is one of ${OUTBOUND_POLICIES.join(', ')}`);
+  const deflate = value('deflate') ?? 'on';
+  if (deflate !== 'on' && deflate !== 'off') throw new Error('--deflate is on or off');
+  return { outbound: outbound as OutboundPolicy, deflate: deflate === 'on' };
+}
 
 /**
  * The packet lab: run by lab/packet/run.sh inside the helper's namespace. The console listens on the control link and each
@@ -152,7 +167,10 @@ async function runTours(names: string[]): Promise<void> {
 
 async function runTour(tour: Tour): Promise<void> {
   // A fresh server, network and browser for each, so one tour cannot colour the next.
-  const stack = await startStack({ root, seed: tour.seed, mode: tour.mode, mortal: flag('mortal'), log: (line) => console.log(line), ...packetOptions });
+  const server = serverChoice();
+  // Straight to the server for packet-layer tours: no relay to hide the congested socket from it.
+  const direct = PACKET && !flag('proxied') && tour.requires === 'packet';
+  const stack = await startStack({ root, seed: tour.seed, mode: tour.mode, mortal: flag('mortal'), log: (line) => console.log(line), ...packetOptions, ...server, direct });
   let browser: LabBrowser | null = null;
   try {
     describeEnvironment(stack, tour.seed, tour.mode);
@@ -164,7 +182,8 @@ async function runTour(tour: Tour): Promise<void> {
     // Let a new browser finish starting up (shaders, caches, its own housekeeping) before anything is measured.
     await sleep(WARMUP_MS);
     await stack.lab.startTour(tour);
-    console.log(`report: ${stack.writeReport(`${tour.name}-${prediction}-${inputPolicy}-${interpolation}`)}`);
+    const suffix = `-${server.outbound}${server.deflate ? '' : '-nodeflate'}${PACKET && !direct && tour.requires === 'packet' ? '-proxied' : ''}`;
+    console.log(`report: ${stack.writeReport(`${tour.name}-${prediction}-${inputPolicy}-${interpolation}${suffix}`)}`);
   } finally {
     stack.lab.dispose();
     await browser?.close();
@@ -184,7 +203,7 @@ async function interactive(): Promise<void> {
     process.stdout.write(`\r\x1b[K${line}\n`);
     prompt.prompt(true);
   };
-  const stack = await startStack({ root, seed, mode, mortal: flag('mortal'), hubPort: Number(value('port') ?? 8899), proxyPort: Number(value('proxy-port') ?? 9101), log: print, ...packetOptions });
+  const stack = await startStack({ root, seed, mode, mortal: flag('mortal'), hubPort: Number(value('port') ?? 8899), proxyPort: Number(value('proxy-port') ?? 9101), log: print, ...packetOptions, ...serverChoice(), direct: PACKET && flag('direct') });
   describeEnvironment(stack, seed, mode);
   configure(stack);
   print(`Lab console: ${stack.hubUrl}`);

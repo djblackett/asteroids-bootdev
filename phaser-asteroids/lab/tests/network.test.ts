@@ -101,7 +101,9 @@ describe('the impaired network', () => {
     expect(a.game.snapshotsReceived).toBe(before);
     expect(b.game.snapshotsReceived).toBeGreaterThan(other + 5);
     expect(await ping(a.conn)).toBeLessThan(150);
-    expect(network!.counters('p1').downDropped).toBeGreaterThan(5);
+    // With every snapshot lost the client acknowledges none, and the
+    // server's window shuts after a few and sends only a probe every 500 ms (docs/multiplayer-congestion.md).
+    expect(network!.counters('p1').downDropped).toBeGreaterThanOrEqual(2);
   });
 
   it('stalls a connection without closing it', async () => {

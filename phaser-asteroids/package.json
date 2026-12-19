@@ -22,6 +22,7 @@
     "lab:packet": "npm run lab:build && node lab/packet/launch.mjs",
     "lab:sim": "vite build --config lab/vite.sim.config.ts --logLevel warn && node dist-lab/sim/main.js",
     "lab:interp": "vite build --config lab/vite.sim.config.ts --logLevel warn && node dist-lab/sim/interp.js",
+    "lab:bandwidth": "vite build --config lab/vite.sim.config.ts --logLevel warn && node dist-lab/sim/bandwidth.js",
     "test:lab": "vitest run lab/tests",
     "test:online": "npm run build && npm run mp:build && node scripts/online.mjs",
     "test": "vitest run",

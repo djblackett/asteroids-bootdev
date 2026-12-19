@@ -37,6 +37,14 @@ const STALE_EVENT_TICKS = SERVER_TICK_RATE / 2;
  * long (ms) of the controls being held, when nothing was predicted and the server's copies are the only ones.
  */
 const OWN_EVENTS_AFTER_HOLD_MS = 1000;
+/**
+ * A client sending no inputs (dead, watching, controls held) still acknowledges new snapshots, at most this often (ms), in an
+ * `ack` of their own. While inputs go, every batch carries the acknowledgement instead, and no `ack` is sent until inputs
+ * have stopped for `ACK_ALONE_AFTER_MS`: both at once would come near the server's 60 messages a second
+ * (docs/multiplayer-congestion.md).
+ */
+const ACK_EVERY_MS = 30;
+const ACK_ALONE_AFTER_MS = 100;
 
 /** Everything a renderer needs for one frame. */
 export interface OnlineFrame {
@@ -87,6 +95,11 @@ export class OnlineGame {
   private outboxFirst = 0;
   private releasedTick = -1;
   private releasedRound = -1;
+  /** The newest snapshot's tick (room ticks only grow, across rounds too), and the newest one acknowledged, and when. */
+  private newestTick = -1;
+  private ackedTick = -1;
+  private ackedAt = Number.NEGATIVE_INFINITY;
+  private inputsSentAt = Number.NEGATIVE_INFINITY;
   private readonly seenDying = new Set<number>();
   private readonly localEvents: SimEvent[] = [];
   private readonly listeners = new Set<(m: ServerMessage) => void>();
@@ -193,6 +206,7 @@ export class OnlineGame {
         const newest = this.buffer.newest;
         if (newest && newest.round !== snap.round) this.resetRound();
         this.snapshotsReceived++;
+        this.newestTick = Math.max(this.newestTick, snap.tick);
         this.clock.observe(snap.tick, this.now());
         this.interpolator.observe(snap.tick, this.now());
         this.buffer.push(snap);
@@ -259,6 +273,10 @@ export class OnlineGame {
       }
       if (this.outbox.length >= INPUT_BATCH_TICKS) this.flush();
     });
+    const now = this.now();
+    if (this.conn.snapshotAcks && this.newestTick > this.ackedTick && now - this.ackedAt >= ACK_EVERY_MS && now - this.inputsSentAt >= ACK_ALONE_AFTER_MS) {
+      if (this.conn.send({ t: 'ack', a: this.newestTick })) this.acked();
+    }
     this.predictor.decay(frameDt);
     this.particles.update(frameDt);
     return this.releaseEvents();
@@ -266,8 +284,17 @@ export class OnlineGame {
 
   private flush(): void {
     if (this.outbox.length === 0) return;
-    this.conn.send({ t: 'in', s: this.outboxFirst, c: this.outbox });
+    const ack = this.conn.snapshotAcks && this.newestTick > this.ackedTick ? { a: this.newestTick } : {};
+    if (this.conn.send({ t: 'in', s: this.outboxFirst, c: this.outbox, ...ack })) {
+      this.inputsSentAt = this.now();
+      if ('a' in ack) this.acked();
+    }
     this.outbox = [];
+  }
+
+  private acked(): void {
+    this.ackedTick = this.newestTick;
+    this.ackedAt = this.now();
   }
 
   /** The tick everything but the local ship is drawn at. */

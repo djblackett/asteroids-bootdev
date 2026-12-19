@@ -7,7 +7,7 @@ import { loadTours, variantLine } from '../server/tours';
 // @ts-expect-error: a plain ES module without types
 import { parseMapping } from '../packet/edge.mjs';
 // @ts-expect-error: a plain ES module without types
-import { compact, identify, pool, summarize } from '../packet/summarize.mjs';
+import { compact, identify, pool, summarize, variantOrder } from '../packet/summarize.mjs';
 
 /** Real `hh-netlab stats` output (trimmed), read during a rate-limited transfer on p2. */
 const STATS = `@@ time 1765987000000
@@ -187,6 +187,9 @@ describe('the layer summary', () => {
 
   it('pools runs by tour and layer, leaving disturbed steps out', () => {
     expect(identify({ name: 'release-ladder-stream-bounded-catchup-hybrid' })).toEqual({ family: 'release-ladder', variant: 'stream' });
+    expect(identify({ name: 'release-stress-packet-bounded-catchup-hybrid-fresh' })).toEqual({ family: 'release-stress', variant: 'packet fresh' });
+    expect(identify({ name: 'release-stress-packet-bounded-catchup-hybrid-legacy-nodeflate-proxied' })).toEqual({ family: 'release-stress', variant: 'packet legacy nodeflate proxied' });
+    expect(variantOrder(['message', 'packet fresh', 'packet legacy nodeflate', 'packet', 'packet legacy'])).toEqual(['packet', 'packet legacy nodeflate', 'packet legacy', 'packet fresh', 'message']);
     const table = pool([
       report('ladder-packet-bounded-catchup-hybrid', step('A', 40), step('B', 100)),
       report('ladder-packet-bounded-catchup-hybrid', step('A', 60), step('B', 900, true)),

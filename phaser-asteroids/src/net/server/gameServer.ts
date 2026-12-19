@@ -11,11 +11,15 @@ import {
   type ErrorCode,
   type ServerMessage,
 } from '../protocol';
+import { DEFAULT_OUTBOUND_POLICY, MAX_BUFFERED_BYTES, Outbound, type OutboundPolicy, type SnapshotOffer } from './outbound';
 import { Room, type Claim, type Member, type RoomTiming } from './room';
 
 /** The server's view of one connection, whatever carries it (a WebSocket in production, an in-memory pipe in tests). */
 export interface Transport {
-  send(text: string): void;
+  /** `compress: false`: never through the compression context (a frame that carries a secret). */
+  send(text: string, options?: { compress?: boolean }): void;
+  /** Bytes written but not yet handed to the operating system (a WebSocket's `bufferedAmount`). Absent: always 0. */
+  buffered?(): number;
   /** Closes the connection; the transport then calls `Session.closed()`. */
   close(code: number, reason: string): void;
 }
@@ -29,6 +33,8 @@ export const CLOSE_REPLACED = 4002;
 /** Over the rate limit. Its own code, apart from `CLOSE_POLICY`, because a client may sensibly come back from this one. */
 export const CLOSE_RATE_LIMITED = 4003;
 export const CLOSE_SHUTDOWN = 1001;
+/** The client stopped reading: over a megabyte waits for it. It may resume on a new connection (which starts with no backlog). */
+export const CLOSE_CONGESTED = 4005;
 
 export interface ServerOptions {
   maxRooms: number;
@@ -51,6 +57,8 @@ export interface ServerOptions {
   seed?: number;
   /** How rooms handle late commands (default `catchup`; see `InputPolicy`). */
   inputPolicy?: InputPolicy;
+  /** How each connection is sent to (default `fresh`; see outbound.ts). Applies to connections opened from then on. */
+  outbound?: OutboundPolicy;
   /** Source of randomness for room codes and identities. Default: `crypto.getRandomValues`. */
   randomBytes?: (n: number) => Uint8Array;
   log?: (line: string) => void;
@@ -71,7 +79,7 @@ export const DEFAULT_SERVER_OPTIONS: ServerOptions = {
 /** How long after a silence its backlog may still be arriving (TCP restarts slowly after a stall). */
 const BACKLOG_WINDOW_MS = 5000;
 /** The only traffic a stall piles up: input batches and pings, which are small. Nothing else is ever given extra room. */
-const BACKLOG_FRAME = /^\{"t":"(?:in|ping)"/;
+const BACKLOG_FRAME = /^\{"t":"(?:in|ping|ack)"/;
 const BACKLOG_FRAME_BYTES = 512;
 
 const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -101,6 +109,8 @@ export class Session {
   claim: Claim | null = null;
   strikes = 0;
   private errorsSent = 0;
+  /** Everything sent to this client goes through here: reliable messages at once, snapshots when the path can take them. */
+  readonly outbound: Outbound;
 
   constructor(
     private readonly server: GameServer,
@@ -111,15 +121,42 @@ export class Session {
     this.lastHeard = server.tickCount;
     this.lastHeardMs = server.now();
     this.tokens = server.options.rateBurst;
+    this.outbound = new Outbound(server.options.outbound ?? DEFAULT_OUTBOUND_POLICY, transport, () => server.now());
   }
 
   get greetedYet(): boolean {
     return this.greeted;
   }
 
-  send(message: ServerMessage | string): void {
+  /** A message that must arrive. `secret`: it carries the resume token, so it stays out of the compression context. */
+  send(message: ServerMessage | string, secret = false): void {
     if (!this.open) return;
-    this.transport.send(typeof message === 'string' ? message : JSON.stringify(message));
+    this.outbound.reliable(typeof message === 'string' ? message : JSON.stringify(message), secret ? { compress: false } : undefined);
+    this.checkBacklog();
+  }
+
+  /** This tick's snapshot (the room calls it). Under `fresh` it may wait, or be superseded by the next. */
+  snapshot(offer: SnapshotOffer): void {
+    if (!this.open) return;
+    this.outbound.offer(offer, this.server.tickCount);
+    this.checkBacklog();
+  }
+
+  /** Once per server tick, after the rooms: a snapshot that had to wait goes if it may now. */
+  flush(): void {
+    if (this.open) this.outbound.flush(this.server.tickCount);
+  }
+
+  /**
+   * Under `fresh`, a client that has stopped reading costs at most one waiting snapshot, but reliable messages still pile up
+   * (in user space, where the transport says how much): past a megabyte the connection is closed. The client resumes on a new
+   * connection, which starts with nothing queued. `legacy` never gave up, and still does not.
+   */
+  private checkBacklog(): void {
+    if (this.outbound.policy === 'fresh' && (this.transport.buffered?.() ?? 0) > MAX_BUFFERED_BYTES) {
+      this.server.log(`closing ${this.remote}: not reading (${this.transport.buffered?.()} bytes waiting)`);
+      this.close(CLOSE_CONGESTED, 'not reading');
+    }
   }
 
   /** One text frame from the client. */
@@ -140,7 +177,7 @@ export class Session {
       return;
     }
     // The prefix is only a cheap filter: a repeated key can make a frame something else.
-    if (fromBacklog && parsed.value.t !== 'in' && parsed.value.t !== 'ping') {
+    if (fromBacklog && parsed.value.t !== 'in' && parsed.value.t !== 'ping' && parsed.value.t !== 'ack') {
       this.strike('rate_limited', 'Too many messages.');
       return;
     }
@@ -254,6 +291,8 @@ export class GameServer {
       room.tick();
       if (room.empty) this.closeRoom(room);
     }
+    // Snapshots that could not go when they were made (outbound.ts) go now if they may.
+    for (const session of this.sessions) session.flush();
   }
 
   /** Closes every connection (server shutdown). */
@@ -298,11 +337,14 @@ export class GameServer {
       case 'in': {
         // Inputs that arrive just after leaving a room are normal (they were in flight); they are dropped quietly.
         if (!session.room || !session.member) return;
+        if (message.a !== undefined) session.outbound.ack(message.a);
         if (session.room.receiveInput(session.member, message.s, message.c) === 'violation') {
           session.strike('bad_message', 'Input sequence out of range.');
         }
         return;
       }
+      case 'ack':
+        return session.outbound.ack(message.a);
     }
   }
 
@@ -338,7 +380,7 @@ export class GameServer {
       session.claim = claim;
       seat.member.claim = claim;
       seat.room.reconnect(seat.member, session);
-      session.send(this.welcome(session, true));
+      session.send(this.welcome(session, true), true);
       seat.room.broadcastInfo();
       this.log(`${session.remote} resumed ${seat.member.name} in ${seat.room.code}`);
       return;
@@ -349,7 +391,7 @@ export class GameServer {
     session.name = name.value;
     session.token = toHex(this.random(16));
     session.id = toHex(this.random(6));
-    session.send(this.welcome(session, false));
+    session.send(this.welcome(session, false), true);
     if (message.token) session.error('resume_failed', 'That seat is gone; you are starting fresh.');
   }
 
@@ -363,6 +405,7 @@ export class GameServer {
       tickRate: SERVER_TICK_RATE,
       snapshotEvery: SNAPSHOT_EVERY_TICKS,
       resumed,
+      ...(session.outbound.policy === 'fresh' ? { acks: true } : {}),
     };
   }
 

@@ -10,10 +10,10 @@ describe('scenario files', () => {
     const { tours, presets } = loadScenarios(root);
     const layered = (name: string): string[] => ['message', 'packet', 'stream'].map((v) => `${name}-${v}`);
     expect([...tours.keys()].sort()).toEqual(
-      ['combat', ...layered('censor-check'), 'degraded', 'floor', 'interpolation', 'normal', 'packet-smoke', 'prediction', 'recovery', ...layered('release-ladder'), ...layered('release-profiles'), ...layered('release-stress'), 'stalls', 'unstable'].sort(),
+      ['combat', ...layered('censor-check'), 'degraded', 'floor', 'interpolation', 'normal', 'packet-smoke', 'prediction', 'recovery', ...layered('release-ladder'), ...layered('release-profiles'), ...layered('release-recovery'), ...layered('release-stress'), 'stalls', 'unstable'].sort(),
     );
     // Only the packet lab can run these.
-    expect([...tours.values()].filter((t) => t.requires === 'packet').map((t) => t.name).sort()).toEqual(['censor-check-packet', 'packet-smoke', 'release-ladder-packet', 'release-profiles-packet', 'release-stress-packet']);
+    expect([...tours.values()].filter((t) => t.requires === 'packet').map((t) => t.name).sort()).toEqual(['censor-check-packet', 'packet-smoke', 'release-ladder-packet', 'release-profiles-packet', 'release-recovery-packet', 'release-stress-packet']);
     expect(Object.keys(presets)).toContain('broadband');
   });
 

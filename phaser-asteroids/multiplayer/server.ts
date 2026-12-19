@@ -7,7 +7,8 @@
  *
  * Environment: MP_PORT, MP_HOST (default 0.0.0.0), MP_ALLOWED_ORIGINS (comma-separated; empty = any origin), MP_MAX_PER_IP (16),
  * MP_STATIC (a directory of static files to serve, e.g. the `dist` build), MP_GRACE_SECONDS (how long a dropped player keeps their
- * seat, 15), MP_RESULTS_SECONDS (the results screen between rounds, 8), MP_LOG=0 to silence the log.
+ * seat, 15), MP_RESULTS_SECONDS (the results screen between rounds, 8), MP_LOG=0 to silence the log, MP_DEFLATE=0 to send
+ * uncompressed, MP_OUTBOUND=legacy to send every snapshot the moment it exists (docs/multiplayer-congestion.md).
  */
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -16,7 +17,9 @@ import { pathToFileURL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { MAX_MESSAGE_BYTES, SERVER_TICK_RATE } from '../src/net/protocol';
 import { CLOSE_POLICY, CLOSE_TOO_BIG, GameServer, type ServerOptions } from '../src/net/server/gameServer';
+import { DEFLATE } from './deflate';
 
+export { DEFLATE };
 export const MP_PATH = '/mp';
 
 export interface HostOptions {
@@ -28,6 +31,8 @@ export interface HostOptions {
   staticDir?: string | null;
   /** False: the caller drives `game.tick()` itself (tests that need exact ticks). */
   autoTick?: boolean;
+  /** permessage-deflate on the WebSocket (default on, as `DEFLATE`: snapshots compress about five times). Settings of its own for tests. */
+  deflate?: boolean | typeof DEFLATE;
   server?: Partial<ServerOptions>;
   log?: (line: string) => void;
 }
@@ -54,6 +59,7 @@ const MIME: Record<string, string> = {
   '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2',
 };
+
 
 function remoteOf(req: IncomingMessage): string {
   return req.socket.remoteAddress ?? 'unknown';
@@ -113,7 +119,7 @@ export function startHost(options: HostOptions = {}): Promise<RunningHost> {
     server: http,
     path: MP_PATH,
     maxPayload: MAX_MESSAGE_BYTES,
-    perMessageDeflate: false,
+    perMessageDeflate: options.deflate === false ? false : options.deflate === true || options.deflate === undefined ? DEFLATE : options.deflate,
     verifyClient: ({ origin, req }: { origin: string; req: IncomingMessage }, done: (ok: boolean, code?: number, message?: string) => void) => {
       if (allowed.size > 0 && !allowed.has(origin)) return done(false, 403, 'origin not allowed');
       if ((perIp.get(remoteOf(req)) ?? 0) >= maxPerIp) return done(false, 429, 'too many connections');
@@ -126,9 +132,11 @@ export function startHost(options: HostOptions = {}): Promise<RunningHost> {
     perIp.set(remote, (perIp.get(remote) ?? 0) + 1);
     const session = game.connect(
       {
-        send: (text) => {
-          if (ws.readyState === ws.OPEN) ws.send(text);
+        send: (text, sendOptions) => {
+          if (ws.readyState === ws.OPEN) ws.send(text, sendOptions?.compress === false ? { compress: false } : {});
         },
+        // What the library and Node still hold for this socket; what the kernel holds is not visible from here.
+        buffered: () => ws.bufferedAmount,
         close: (code, reason) => ws.close(code, reason),
       },
       remote,
@@ -214,7 +222,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     allowedOrigins: (env.MP_ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     maxPerIp: Number(env.MP_MAX_PER_IP ?? 16),
     staticDir: env.MP_STATIC ?? null,
+    deflate: env.MP_DEFLATE !== '0',
     server: {
+      ...(env.MP_OUTBOUND === 'legacy' || env.MP_OUTBOUND === 'fresh' ? { outbound: env.MP_OUTBOUND } : {}),
       timing: {
         ...(env.MP_GRACE_SECONDS ? { disconnectGraceTicks: Math.round(Number(env.MP_GRACE_SECONDS) * SERVER_TICK_RATE) } : {}),
         ...(env.MP_RESULTS_SECONDS ? { resultsTicks: Math.round(Number(env.MP_RESULTS_SECONDS) * SERVER_TICK_RATE) } : {}),

@@ -5,6 +5,10 @@
  *   node lab/packet/summarize.mjs <report dir or report.json> ... [--compact] [--out file.md] [--json file.json]
  *
  * --compact: one table per tour, a row per step and layer, with the columns in COMPACT.
+ * --congestion: the same, with the columns in CONGESTION_COMPACT (docs/multiplayer-congestion.md).
+ *
+ * A layer is split by the server's configuration when the report name says it (`-legacy`, `-fresh`, `-nodeflate`,
+ * `-proxied`): `packet fresh`, `packet legacy nodeflate`. Reports from before those suffixes are `packet` alone.
  *
  * Every player of every run counts as one sample of a step, except in steps marked DISTURBED, which are left out and counted.
  * A cell is the mean over the samples; [a–b] is the range of the runs' own means, when there is more than one run.
@@ -62,10 +66,50 @@ export function loadReport(path) {
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
-/** `release-ladder-packet-bounded-catchup-hybrid` → family and layer. */
+/** How congestion was handled, and recovered from: the figures docs/multiplayer-congestion.md compares. */
+export const CONGESTION_COMPACT = [
+  ['rttMeanMs', 'rtt'],
+  ['ageAtStartMs', 'age start'],
+  ['snapshotAgeP95Ms', 'age p95'],
+  ['snapshotAgeMaxMs', 'age max'],
+  ['ageAtEndMs', 'age end'],
+  ['freshAfterMs', 'fresh after'],
+  ['stalePct', 'never fresh %'],
+  ['underrunMaxMs', 'underrun max'],
+  ['snapshotGapMaxMs', 'gap max'],
+  ['outSnapshotsPerSec', 'sent /s'],
+  ['outSupersededPct', 'superseded %'],
+  ['outBufferedMaxKiB', 'buffered KiB'],
+  ['tcpSendQMaxKiB', 'send-q KiB'],
+  ['netemBacklogMax', 'netem pkts'],
+  ['linkDownKbps', 'wire ↓ kbit/s'],
+  ['correctionsPerMin', 'corr /min'],
+  ['heldPct', 'held %'],
+  ['remoteErrorP95Px', 'err p95 px'],
+];
+
+const LAYERS = ['packet', 'message', 'stream'];
+const CONFIGS = ['legacy nodeflate', 'legacy', 'fresh nodeflate', 'fresh'];
+
+/**
+ * `release-ladder-packet-bounded-catchup-hybrid` → family and layer; with the server's configuration after it
+ * (`...-hybrid-fresh`, `...-hybrid-legacy-nodeflate-proxied`) the layer carries it too.
+ */
 export function identify(report) {
-  const m = /^(.*)-(packet|message|stream)-[a-z]+-[a-z]+-[a-z]+$/.exec(report.name);
-  return m ? { family: m[1], variant: m[2] } : { family: report.name.replace(/-[a-z]+-[a-z]+-[a-z]+$/, ''), variant: 'packet' };
+  const m = /^(.*)-(packet|message|stream)-[a-z]+-[a-z]+-[a-z]+(?:-(legacy|fresh))?(-nodeflate)?(-proxied)?$/.exec(report.name);
+  if (!m) return { family: report.name.replace(/(-legacy|-fresh)?(-nodeflate)?(-proxied)?$/, '').replace(/-[a-z]+-[a-z]+-[a-z]+$/, ''), variant: 'packet' };
+  const config = m[3] ? ` ${m[3]}${m[4] ? ' nodeflate' : ''}${m[5] ? ' proxied' : ''}` : '';
+  return { family: m[1], variant: `${m[2]}${config}` };
+}
+
+/** The variants of a step in a stable order: by layer, then by configuration (the old server first). */
+export function variantOrder(variants) {
+  const rank = (v) => {
+    const [layer, ...rest] = v.split(' ');
+    const config = rest.filter((w) => w !== 'proxied').join(' ');
+    return LAYERS.indexOf(layer) * 100 + (config ? CONFIGS.indexOf(config) + 1 : 0) * 2 + (rest.includes('proxied') ? 1 : 0);
+  };
+  return [...variants].sort((a, b) => rank(a) - rank(b));
 }
 
 /** A page that drew under a quarter of the step's frames was hidden or frozen (reports made before the recorder said so itself). */
@@ -91,7 +135,11 @@ export function pool(reports) {
       }
       const minutes = step.measuredSeconds / 60;
       cell.runs.push(
-        PLAYERS.map((p) => ({ ...step.players[p], messagesLostPerMin: minutes > 0 ? step.players[p].messagesDropped / minutes : null })),
+        PLAYERS.map((p) => ({
+          ...step.players[p],
+          messagesLostPerMin: minutes > 0 ? step.players[p].messagesDropped / minutes : null,
+          stalePct: typeof step.players[p].stillStale === 'boolean' && step.players[p].freshAfterMs !== null ? (step.players[p].stillStale ? 100 : 0) : null,
+        })),
       );
     }
   }
@@ -112,12 +160,12 @@ function cellText(s) {
   return s.runs > 1 && s.max - s.min > 0 ? `${fmt(s.mean)} [${fmt(s.min)}–${fmt(s.max)}]` : fmt(s.mean);
 }
 
-export function markdown(table, order = ['packet', 'message', 'stream']) {
+export function markdown(table) {
   const lines = ['# Layer comparison', '', 'Mean over every player of every clean run; [a–b] is the range of the runs\' own means. Disturbed steps are left out.'];
   for (const [family, steps] of table) {
     lines.push('', `## ${family}`);
     for (const [title, byVariant] of steps) {
-      const variants = order.filter((v) => byVariant.has(v));
+      const variants = variantOrder(byVariant.keys());
       const runs = variants.map((v) => `${v} ${byVariant.get(v).runs.length}${byVariant.get(v).disturbed ? ` (+${byVariant.get(v).disturbed} disturbed)` : ''}`).join(', ');
       lines.push('', `### ${title}`, '', `Runs: ${runs}.`, '');
       for (const v of variants) lines.push(`- ${v}: ${byVariant.get(v).conditions}`);
@@ -130,19 +178,19 @@ export function markdown(table, order = ['packet', 'message', 'stream']) {
   return `${lines.join('\n')}\n`;
 }
 
-export function compact(table, order = ['packet', 'message', 'stream']) {
+export function compact(table, columns = COMPACT) {
   const lines = [
     '# Layer comparison',
     '',
     "Mean over every player of every clean run; [a–b] is the range of the runs' own means. Disturbed steps are left out. Times in ms.",
   ];
   for (const [family, steps] of table) {
-    lines.push('', `## ${family}`, '', `| step | layer | runs | ${COMPACT.map(([, l]) => l).join(' | ')} |`, `|---|---|---:|${COMPACT.map(() => '---:').join('|')}|`);
+    lines.push('', `## ${family}`, '', `| step | layer | runs | ${columns.map(([, l]) => l).join(' | ')} |`, `|---|---|---:|${columns.map(() => '---:').join('|')}|`);
     for (const [title, byVariant] of steps) {
-      for (const v of order.filter((x) => byVariant.has(x))) {
+      for (const v of variantOrder(byVariant.keys())) {
         const cell = byVariant.get(v);
         const runs = `${cell.runs.length}${cell.disturbed ? ` (+${cell.disturbed}d)` : ''}`;
-        lines.push(`| ${title} | ${v} | ${runs} | ${COMPACT.map(([k]) => cellText(summarize(cell, k))).join(' | ')} |`);
+        lines.push(`| ${title} | ${v} | ${runs} | ${columns.map(([k]) => cellText(summarize(cell, k))).join(' | ')} |`);
       }
     }
   }
@@ -156,7 +204,7 @@ export function json(table) {
     for (const [title, byVariant] of steps) {
       out[family][title] = {};
       for (const [variant, cell] of byVariant) {
-        out[family][title][variant] = { runs: cell.runs.length, disturbed: cell.disturbed, conditions: cell.conditions, metrics: Object.fromEntries([...OBSERVED, ...OUTCOME].map(([k]) => [k, summarize(cell, k)])) };
+        out[family][title][variant] = { runs: cell.runs.length, disturbed: cell.disturbed, conditions: cell.conditions, metrics: Object.fromEntries([...OBSERVED, ...OUTCOME, ...CONGESTION_COMPACT].map(([k]) => [k, summarize(cell, k)])) };
       }
     }
   }
@@ -175,12 +223,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const jsonOut = take('--json');
   const isCompact = args.includes('--compact');
   if (isCompact) args.splice(args.indexOf('--compact'), 1);
+  const isCongestion = args.includes('--congestion');
+  if (isCongestion) args.splice(args.indexOf('--congestion'), 1);
   if (args.length === 0) {
     console.error('usage: summarize.mjs <report dir or json> ... [--out file.md] [--json file.json]');
     process.exit(2);
   }
   const table = pool(args.map(loadReport));
-  const text = isCompact ? compact(table) : markdown(table);
+  const text = isCongestion ? compact(table, CONGESTION_COMPACT) : isCompact ? compact(table) : markdown(table);
   if (out) writeFileSync(out, text);
   else process.stdout.write(text);
   if (jsonOut) writeFileSync(jsonOut, JSON.stringify(json(table), null, 2));

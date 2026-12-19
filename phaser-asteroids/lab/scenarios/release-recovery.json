@@ -1,0 +1,32 @@
+{
+  "name": "release-recovery",
+  "title": "Release recovery: cumulative degradation and recovery",
+  "description": "One continuous experiment, unlike release-stress: every step starts where the last one left the connection (no settling time), so a backlog built in one is carried into the next. Sustained limits around and below what even compressed snapshots need (about 100 kbit/s with permessage-deflate, about 500 without), a sudden collapse, a sudden jump in delay, an outage and a flapping link, with a recovery on a good link after each. Read the age at the start of each step for what it inherited, and fresh after for when it shed it.",
+  "variants": ["packet", "message", "stream"],
+  "seed": 405,
+  "settleSeconds": 0,
+  "steps": [
+    { "title": "Clean", "seconds": 15, "settleSeconds": 3, "set": ["net all {layer} latency=40 jitter=4"] },
+    { "title": "Sustained 300 kbit/s", "seconds": 30, "set": ["net all {layer} latency=40 jitter=4", "net all down {layer} bw=300"] },
+    { "title": "Sustained 96 kbit/s", "seconds": 30, "set": ["net all {layer} latency=40 jitter=4", "net all down {layer} bw=96"] },
+    { "title": "Sudden collapse to 48 kbit/s", "seconds": 20, "set": ["net all {layer} latency=40 jitter=4", "net all down {layer} bw=48"] },
+    { "title": "Recovery to 2 Mbit/s", "seconds": 30, "set": ["net all {layer} latency=40 jitter=4", "net all down {layer} bw=2000"] },
+    { "title": "Sudden delay: 250 ms each way at 200 kbit/s", "seconds": 30, "set": ["net all {layer} latency=250 jitter=30", "net all down {layer} bw=200"] },
+    { "title": "Recovery from the delay", "seconds": 30, "set": ["net all {layer} latency=40 jitter=4", "net all down {layer} bw=2000"] },
+    { "title": "An 8 s outage", "seconds": 8, "set": ["net all {layer} latency=40 jitter=4", "net all down {layer} bw=2000", "{outage} all 8"] },
+    { "title": "Recovery after the outage", "seconds": 30, "set": ["net all {layer} latency=40 jitter=4", "net all down {layer} bw=2000"] },
+    {
+      "title": "Flapping: 64 kbit/s and 2 Mbit/s, 5 s each",
+      "seconds": 30,
+      "set": ["net all {layer} latency=40 jitter=4", "net all down {layer} bw=64"],
+      "events": [
+        { "at": 5, "do": "net all down {layer} bw=2000" },
+        { "at": 10, "do": "net all down {layer} bw=64" },
+        { "at": 15, "do": "net all down {layer} bw=2000" },
+        { "at": 20, "do": "net all down {layer} bw=64" },
+        { "at": 25, "do": "net all down {layer} bw=2000" }
+      ]
+    },
+    { "title": "Final recovery", "seconds": 30, "set": ["net all {layer} latency=40 jitter=4", "net all down {layer} bw=2000"] }
+  ]
+}

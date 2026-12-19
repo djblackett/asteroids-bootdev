@@ -1,4 +1,4 @@
-/** Builds the offline network lab into dist-lab/sim: `main.js` (prediction) and `interp.js` (interpolation). */
+/** Builds the offline network lab into dist-lab/sim: `main.js` (prediction), `interp.js` (interpolation) and `bandwidth.js` (snapshot sizes). */
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
@@ -9,6 +9,7 @@ export default defineConfig({
       input: {
         main: fileURLToPath(new URL('./sim/main.ts', import.meta.url)),
         interp: fileURLToPath(new URL('./sim/interp.ts', import.meta.url)),
+        bandwidth: fileURLToPath(new URL('./sim/bandwidth.ts', import.meta.url)),
       },
     },
     outDir: fileURLToPath(new URL('../dist-lab/sim', import.meta.url)),

@@ -28,6 +28,8 @@ Open the game in several tabs or browsers. **ONLINE** → enter a name → **CRE
 | Seat kept for a dropped player | `MP_GRACE_SECONDS` | 15 |
 | Results screen | `MP_RESULTS_SECONDS` | 8 |
 | Logging | `MP_LOG=0` silences it | on |
+| Snapshot sending ([multiplayer-congestion.md](multiplayer-congestion.md)) | `MP_OUTBOUND=legacy` writes every snapshot at once, as before | `fresh` |
+| WebSocket compression | `MP_DEFLATE=0` turns it off | on |
 
 For a LAN game: `npm run build`, then `MP_STATIC=dist npm run mp:server`, and open `http://<this machine's IP>:8790/` on each device.
 
@@ -102,7 +104,11 @@ browser (OnlineScene)                                server (multiplayer/server.
   controls and the press is at most 15 ticks behind the newest command: that is a late packet. Anything older is dropped, so a
   stall's backlog is never acted out.
 - **Snapshots**: 30 per second, with the last input seq the server applied or discarded (`ack`), that player's ship id, and `idle`:
-  how many ticks in a row the server has had no command from them.
+  how many ticks in a row the server has had no command from them. Each connection gets the newest state its link can carry
+  (the `fresh` outbound policy, [multiplayer-congestion.md](multiplayer-congestion.md)): at most one snapshot waits to be
+  written, a newer one replaces it (its events ride along), and the client's acknowledgements pace the rate between 30 and 5 a
+  second, so a slow link gets fewer, current snapshots instead of a growing backlog of old ones. Frames are compressed with
+  permessage-deflate (a snapshot of about 1.7 KB goes as about 320 bytes).
 - **Prediction**: your own ship runs locally through the same `updatePlayer` the server uses. On each snapshot the client starts
   from the server's ship and replays the unacknowledged inputs. It stops predicting from the controls when that cannot be right:
   when `idle` shows its commands are not reaching the server (it then draws what the server is doing and keeps sending), or when no
@@ -128,6 +134,7 @@ browser (OnlineScene)                                server (multiplayer/server.
 | an attempt to resume not welcomed within 6 s (10 s for the first connection) | abandons it and tries again |
 | a close it did not ask for (network, idle 4001, shutdown 1001) | retries after 0.25, 0.5, 1, then every 2 s, for 30 s |
 | rate limited (4003) | the same, but gives up at the fourth such close within a minute |
+| congested (4005: over 1 MiB of its messages waiting, the client is not reading) | the same as any close it did not ask for: it resumes on a new connection |
 | closed by policy (1008, 1009) or replaced by another connection (4002) | gives up |
 | welcomed, but not resumed (the seat expired, or the server restarted) | leaves the room, says the seat was lost, lists rooms |
 
@@ -146,12 +153,15 @@ JSON over WebSocket, one message per frame, at most 4096 bytes. Client → serve
 | `create` | `mode` (`coop` / `versus`), `public` | |
 | `join` | `code` | 4 letters, no I or O |
 | `leave`, `start`, `mode` | | `start` / `mode`: host only |
-| `in` | `s` (seq of first command), `c` (up to 8 input tuples) | |
+| `in` | `s` (seq of first command), `c` (up to 8 input tuples), `a?` | `a`: the newest snapshot tick the client has (when the welcome said `acks`) |
+| `ack` | `a` | the same acknowledgement on its own, about every 30 ms, while the client sends no inputs (watching, between rounds) |
 | `ping` | `c` (client clock) | |
 
-Server → client: `welcome` (id, resume token, tick rate), `rooms`, `room` (room info, including `inputPolicy`, and your id), `left`
+Server → client: `welcome` (id, resume token, tick rate, `acks?`: acknowledge snapshots), `rooms`, `room` (room info, including `inputPolicy`, and your id), `left`
 (reason), `error` (code, message), `pong`, `snap` (`ack`, `idle` and the world). `idle` and `inputPolicy` are optional, so an older
-client simply ignores them, and a client given no `inputPolicy` assumes `trim`.
+client simply ignores them, and a client given no `inputPolicy` assumes `trim`. Snapshot acknowledgements are optional both
+ways: a client sends them only when the welcome carries `acks: true`, and a server without them (or an older client) falls back
+to the plain snapshot rate, limited only by the socket.
 
 ## Security
 
@@ -168,7 +178,11 @@ The client can only say what its player is pressing; it cannot set positions, sc
 - The allowance covers total silence, which is what a TCP stall looks like. A link that trickles for seconds and then floods
   earns none; that client is rate limited and resumes.
 - Handshake timeout 5 s, idle timeout 20 s; caps on sessions (1000), rooms (200), players per room (8), connections per IP (16).
-- Origin allowlist (`MP_ALLOWED_ORIGINS`), `maxPayload` 4096, no compression.
+- Origin allowlist (`MP_ALLOWED_ORIGINS`), `maxPayload` 4096. Server-to-client frames are compressed (permessage-deflate, a
+  13-bit window, about 100 KiB of zlib state per connection; `MP_DEFLATE=0` turns it off). The welcome, which carries the resume
+  token, is always sent uncompressed, so the secret never enters the shared compression context.
+- A snapshot acknowledgement can only acknowledge a tick that connection was sent; anything else is ignored. It paces that
+  connection's own snapshots and nothing else.
 - Names go through the leaderboard's `sanitizeNickname`; the lobby writes all text with `textContent`.
 - Resume tokens are random 128-bit values, sent only to their owner, and only resume a seat that still exists.
 
@@ -192,6 +206,12 @@ npm run test:online        # build + 4 real browsers (Playwright) against a real
 - `validation`: malformed and hostile messages, rate limits, caps.
 - `roster`: the core's dynamic roster, the codec and the timeline.
 - `e2e`: four `NetConnection` + `OnlineGame` clients against the real Node host, including drop and resume.
+- `outbound`: the `fresh` send policy against `legacy` on a simulated bottleneck the server cannot see: bandwidth caps, a
+  collapse, recovery, a longer path, an outage, a jittery clean link; and its lanes (supersede, carried events, reliable order).
+- `congestion`: one connection that stops taking data costs the other members and the room nothing, holds one snapshot, and is
+  closed with 4005 past 1 MiB; acknowledgements parse, pace, cost no strikes and cannot be forged into anyone else's.
+- `outbound-host`: real sockets: snapshots compressed and the welcome never; the real client acknowledging while flying and
+  while watching.
 
 `scripts/online.mjs` drives four Chromium pages through the real UI: create, join by invite link, start, fly and shoot, then checks
 that all four draw the same world. It also checks that prediction answers in under 3 frames, and covers reload-resume, tab close,

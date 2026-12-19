@@ -78,6 +78,8 @@ export class NetConnection {
   closeReason = '';
   /** Whether the last welcome gave back an existing seat (the server then re-sends the room). */
   resumed = false;
+  /** Whether the server paces snapshots by acknowledgements (its welcome said `acks`): only then does the client send them. */
+  snapshotAcks = false;
 
   private socket: SocketLike | null = null;
   private readonly listeners = new Set<(m: ServerMessage) => void>();
@@ -253,6 +255,7 @@ export class NetConnection {
       this.token = message.token;
       this.name = message.name;
       this.resumed = message.resumed;
+      this.snapshotAcks = message.acks === true;
       this.attempt = 0;
       if (this.attemptTimer) clearTimeout(this.attemptTimer);
       this.attemptTimer = null;

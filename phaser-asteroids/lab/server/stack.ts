@@ -4,10 +4,11 @@
  */
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
-import { startHost } from '../../multiplayer/server';
+import { DEFLATE, startHost } from '../../multiplayer/server';
+import { DEFAULT_OUTBOUND_POLICY, type OutboundPolicy } from '../../src/net/server/outbound';
 import { PLAYERS, type PlayerKey } from '../shared/conditions';
 import type { FromPage, PageRole, ToPage } from '../shared/messages';
 import { Lab } from './lab';
@@ -50,6 +51,15 @@ export interface StackOptions {
   bindHost?: string;
   playerHosts?: readonly string[];
   publicHost?: string;
+  /**
+   * Players connect straight to the game server, with no relay in between (proxies.ts): the packet lab's packet-layer tours, so
+   * the server's congestion handling meets the real congested socket. Message- and stream-layer impairment is then unavailable.
+   */
+  direct?: boolean;
+  /** The server's outbound policy (docs/multiplayer-congestion.md); default its own. */
+  outbound?: OutboundPolicy;
+  /** permessage-deflate on the game's connections (default on, as in production). */
+  deflate?: boolean;
 }
 
 /**
@@ -121,7 +131,8 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     host: '127.0.0.1',
     maxPerIp: 64,
     // A short countdown and results screen keep the ships in the air; the rules are otherwise the production server's.
-    server: { seed: options.seed ?? 1, timing: { countdownTicks: 60, resultsTicks: 120 } },
+    server: { seed: options.seed ?? 1, timing: { countdownTicks: 60, resultsTicks: 120 }, ...(options.outbound ? { outbound: options.outbound } : {}) },
+    deflate: options.deflate !== false,
     // What the server says about connections it closed itself.
     log: (line) => {
       if (line.startsWith('closing ')) lab?.onServerLog(line);
@@ -137,6 +148,8 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     ...(options.playerHosts ? { hosts: options.playerHosts } : {}),
     ...(options.publicHost ? { publicHost: options.publicHost } : {}),
     ...(packet ? { packet } : {}),
+    ...(options.direct ? { direct: (socket: Socket) => void host.http.emit('connection', socket) } : {}),
+    deflate: options.deflate === false ? false : DEFLATE,
   });
 
   const pages = new Map<WebSocket, { role: PageRole; player?: PlayerKey }>();
@@ -149,7 +162,11 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     }
   };
 
-  const environment: Record<string, string> = {};
+  const environment: Record<string, string> = {
+    outbound: `${options.outbound ?? DEFAULT_OUTBOUND_POLICY}${(options.outbound ?? DEFAULT_OUTBOUND_POLICY) === 'fresh' ? ' (bounded, freshness-aware snapshots: docs/multiplayer-congestion.md)' : ' (every snapshot written, unbounded)'}`,
+    deflate: options.deflate === false ? 'off' : `permessage-deflate, window ${DEFLATE.serverMaxWindowBits} bits, level ${DEFLATE.zlibDeflateOptions.level}`,
+    path: options.direct ? 'direct: each player socket is the game server\'s own (packet-layer impairment only)' : 'proxied: stream proxy, then message proxy, then the server on the loopback address',
+  };
   if (packet) {
     const status = await runHelper(['status']);
     const offloads = status.split('\n').filter((l) => l.trim().startsWith('offloads'));
@@ -187,7 +204,8 @@ export async function startStack(options: StackOptions): Promise<Stack> {
         log,
       )
     : null;
-  monitor?.start();
+  // Every second: the kernel's queues change faster than the two seconds that were enough for loss and retransmissions.
+  monitor?.start(1000);
 
   const config = {
     players: Object.fromEntries(PLAYERS.map((p) => [p, network.url(p)])),

@@ -97,6 +97,12 @@ export interface TcpSocket {
   bytesSent: number;
   /** In exponential retransmission backoff (an RTO fired and nothing has been acknowledged since). */
   backoff: number;
+  /**
+   * The kernel's send queue: bytes written by the application and not yet acknowledged (`Send-Q`), and of those the ones not
+   * yet sent at all (`notsent`, 0 when ss leaves it out). Neither is visible to Node.
+   */
+  sendQ: number;
+  notsent: number;
 }
 
 export interface HelperStats {
@@ -125,8 +131,8 @@ export function parseSs(text: string, side: TcpSocket['side']): TcpSocket[] {
   const sockets: TcpSocket[] = [];
   // Each socket starts with its queue sizes and two addresses; its details follow until the next socket.
   const pattern = /(\d+)\s+(\d+)\s+(\d+\.\d+\.\d+\.\d+:\d+)\s+(\d+\.\d+\.\d+\.\d+:\d+)/g;
-  const starts: Array<{ index: number; local: string; peer: string }> = [];
-  for (let m = pattern.exec(text); m; m = pattern.exec(text)) starts.push({ index: m.index + m[0].length, local: m[3] as string, peer: m[4] as string });
+  const starts: Array<{ index: number; sendQ: number; local: string; peer: string }> = [];
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) starts.push({ index: m.index + m[0].length, sendQ: Number(m[2]), local: m[3] as string, peer: m[4] as string });
   starts.forEach((start, i) => {
     const info = text.slice(start.index, starts[i + 1]?.index ?? text.length);
     const field = (re: RegExp): RegExpExecArray | null => re.exec(info);
@@ -148,6 +154,8 @@ export function parseSs(text: string, side: TcpSocket['side']): TcpSocket[] {
       bytesRetrans: num(field(/\bbytes_retrans:(\d+)/)?.[1]),
       bytesSent: num(field(/\bbytes_sent:(\d+)/)?.[1]),
       backoff: num(field(/\bbackoff:(\d+)/)?.[1]),
+      sendQ: start.sendQ,
+      notsent: num(field(/\bnotsent:(\d+)/)?.[1]),
     });
   });
   return sockets;
@@ -201,6 +209,12 @@ export interface LinkDelta {
   backoff: boolean;
   /** Packets waiting in the down queue at the second reading. */
   downBacklog: number;
+  /** Bytes netem sent on, each direction (wire bytes: IP and TCP headers included). */
+  upWireBytes: number;
+  downWireBytes: number;
+  /** The server end's kernel send queue at the second reading (bytes), and the part of it not yet sent. */
+  downSendQ: number;
+  downNotsent: number;
 }
 
 /** Counters only ever grow on one connection; a connection that is new since the first reading counts from zero. */
@@ -223,6 +237,10 @@ export function linkDeltas(before: HelperStats, after: HelperStats): Partial<Rec
       rtoMs: null,
       backoff: false,
       downBacklog: q.down.backlog,
+      upWireBytes: grow(q.up.bytes, b.up.bytes),
+      downWireBytes: grow(q.down.bytes, b.down.bytes),
+      downSendQ: 0,
+      downNotsent: 0,
     };
     for (const s of after.sockets.filter((x) => x.player === key)) {
       const was = earlier.get(`${s.side} ${s.id}`);
@@ -236,6 +254,8 @@ export function linkDeltas(before: HelperStats, after: HelperStats): Partial<Rec
         delta.downRetrans += Math.max(0, retrans);
         if (s.rttMs !== null) delta.rttMs = Math.max(delta.rttMs ?? 0, s.rttMs);
         if (s.rtoMs !== null) delta.rtoMs = Math.max(delta.rtoMs ?? 0, s.rtoMs);
+        delta.downSendQ += s.sendQ;
+        delta.downNotsent += s.notsent;
       }
       if (s.backoff > 0) delta.backoff = true;
     }

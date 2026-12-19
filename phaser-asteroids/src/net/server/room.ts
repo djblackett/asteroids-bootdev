@@ -28,6 +28,7 @@ import {
   type ServerMessage,
 } from '../protocol';
 import { SnapshotEncoder } from '../snapshotCodec';
+import { snapshotFrame, type SnapshotOffer } from './outbound';
 
 /** Versus: what a ship earns for costing another ship a life with a shot or the Laser Beam. */
 export const SHIP_KILL_POINTS = 250;
@@ -62,6 +63,8 @@ export const DEFAULT_TIMING: RoomTiming = {
 /** Where a room's messages go. The server binds it to a member's current connection, if any. */
 export interface MemberLink {
   send(message: ServerMessage | string): void;
+  /** A snapshot, which a newer one may supersede before it is written (outbound.ts). Absent: sent whole with `send`. */
+  snapshot?(offer: SnapshotOffer): void;
 }
 
 interface QueuedInput {
@@ -540,15 +543,18 @@ export class Room {
     if (!sim) return;
     const colorOf = new Map<number, number>();
     for (const m of this.members) if (m.ship !== null) colorOf.set(m.ship, m.color);
-    const world = this.encoder.encodeWorld(sim, (n) => colorOf.get(n) ?? 0, this.pendingEvents);
+    const { ev: events, ...world } = this.encoder.encodeWorld(sim, (n) => colorOf.get(n) ?? 0, this.pendingEvents);
     this.pendingEvents = [];
-    // The world is serialised once; only the header (ack, your own ship) differs per member.
-    const shared = JSON.stringify(world).slice(1);
+    // The world is serialised once; only the header (ack, your own ship) differs per member. The events go last, apart, so a
+    // member whose earlier snapshot was superseded can have that one's events added (outbound.ts).
+    const shared = JSON.stringify(world).slice(1, -1);
+    const eventsJson = JSON.stringify(events);
     for (const m of this.members) {
       if (!m.link) continue;
       const me = m.ship !== null ? (sim.playerByNumber(m.ship) ?? null) : null;
-      const header = `{"t":"snap","tick":${this.tickCount},"round":${this.round},"ack":${m.ack},"idle":${m.starved},"me":${JSON.stringify(me)},`;
-      m.link.send(header + shared);
+      const body = `{"t":"snap","tick":${this.tickCount},"round":${this.round},"ack":${m.ack},"idle":${m.starved},"me":${JSON.stringify(me)},${shared}`;
+      if (m.link.snapshot) m.link.snapshot({ tick: this.tickCount, body, events, eventsJson });
+      else m.link.send(snapshotFrame(body, eventsJson));
     }
   }
 }

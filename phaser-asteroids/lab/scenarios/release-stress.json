@@ -1,20 +1,21 @@
 {
   "name": "release-stress",
-  "title": "Release stress: severe conditions",
-  "description": "Well past what the game should be expected to handle well: how it degrades, and whether it recovers.",
+  "title": "Release stress: severe conditions, each followed by recovery",
+  "description": "Well past what the game should be expected to handle well: how it degrades, and how soon it recovers. Each impairment starts from a recovered, clean link and is followed by a measured recovery step on that clean link, so every impaired step is an independent measurement (the report marks one that inherited a backlog) and every recovery step says how long the last impairment's effects outlived it. Cumulative deterioration is release-recovery's subject.",
   "variants": ["packet", "message", "stream"],
   "seed": 403,
   "settleSeconds": 3,
   "steps": [
+    { "title": "Clean start", "seconds": 15, "set": ["net all {layer} latency=20 jitter=2"] },
     { "title": "Barely usable", "seconds": 30, "set": ["net all {layer} latency=250 jitter=120 loss=10", "net all down {layer} bw=600", "net all up {layer} bw=128"] },
+    { "title": "Recovery after barely usable", "seconds": 40, "settleSeconds": 0, "set": ["net all {layer} latency=20 jitter=2"] },
     { "title": "Half-second round trip", "seconds": 30, "set": ["net all {layer} latency=250 jitter=20"] },
+    { "title": "Recovery after the half-second round trip", "seconds": 40, "settleSeconds": 0, "set": ["net all {layer} latency=20 jitter=2"] },
     { "title": "10% loss", "seconds": 30, "set": ["net all {layer} latency=40 jitter=4 loss=10"] },
+    { "title": "Recovery after 10% loss", "seconds": 40, "settleSeconds": 0, "set": ["net all {layer} latency=20 jitter=2"] },
     { "title": "Bandwidth below the game's need", "seconds": 30, "set": ["net all down {layer} latency=40 bw=300", "net all up {layer} latency=40 bw=64"] },
-    {
-      "title": "A 5 s outage",
-      "seconds": 30,
-      "set": ["net all {layer} latency=20 jitter=2"],
-      "events": [{ "at": 6, "do": "{outage} all 5" }]
-    }
+    { "title": "Recovery after the bandwidth limit", "seconds": 40, "settleSeconds": 0, "set": ["net all {layer} latency=20 jitter=2"] },
+    { "title": "A 5 s outage", "seconds": 5, "settleSeconds": 0, "set": ["net all {layer} latency=20 jitter=2", "{outage} all 5"] },
+    { "title": "Recovery after the outage", "seconds": 40, "settleSeconds": 0, "set": ["net all {layer} latency=20 jitter=2"] }
   ]
 }

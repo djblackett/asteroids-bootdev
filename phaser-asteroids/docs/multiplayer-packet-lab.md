@@ -50,9 +50,14 @@ Measured on 2026-12-17 (stress tour rerun on 2026-12-19) with the default predic
    500 ms link, yet it began with an underrun of 19 to 38 s while the backlog drained. With the fixed probe (2026-12-19 rerun),
    the others froze for the whole 30 s of "Barely usable" and of "Bandwidth below the game's need" (longest underrun 25 to 30 s,
    at every layer for the bandwidth step), and for up to 19 s at 10 % loss. The message and stream layers show "Barely usable" as
-   playable (under 1.2 % underruns). This is a send policy in the game server, outside the prediction and
-   interpolation code, and it is not changed here: a server that skips snapshots for a client whose socket is backed up
-   (bounded send buffer, `TCP_NOTSENT_LOWAT`, newest snapshot only) would turn a backlog of seconds into the link's own delay.
+   playable (under 1.2 % underruns). This was the server's send policy, outside the prediction and interpolation code.
+
+   **Since fixed** ([multiplayer-congestion.md](multiplayer-congestion.md)): the server now sends each client only the newest
+   snapshot its link can carry, paced by the client's acknowledgements, and compresses snapshots (about 100 kbit/s instead of
+   465). Rerun at the packet layer on 2026-12-19, the 300 kbit/s step is clean (snapshot age p95 95 ms, against 12.7 s), "Barely
+   usable" is bounded (1.8 s against 21 s, longest underrun 4.9 s against 29 s), and every recovery from a bandwidth or loss limit is
+   fresh within about 0.5 s where the old server took 2 to 17 s, or never recovered in the cumulative tour. Loss and outages
+   still cost what TCP makes them cost: recovery after an outage is bound by TCP's retransmission timer, not the send policy.
 
 ### Release thresholds
 
@@ -73,11 +78,13 @@ Applied to the results:
 - **Fine**: round trips up to 220 ms with jitter up to 15 ms; packet loss up to about 0.5 %; healthy Wi-Fi, good 4G, a far server.
 - **Noticeably worse** from about **1 % packet loss** (random or in bursts), from **30 ms of jitter**, on busy Wi-Fi, 4G on the
   move and a congested line, and with any dropout (the freeze lasts the dropout and then some).
-- **Unplayable** from about **5 % packet loss**, below about **470 kbit/s** of downstream throughput, and for some time after
-  either, until the server's backlog drains.
+- **Unplayable** from about **5 % packet loss** and, before the outbound change, below about **470 kbit/s** of downstream
+  throughput and for some time after either, until the server's backlog drained. With it the game fits about 100 kbit/s, degrades
+  to fewer updates below that (bounded age, about 0.6 s at 48 kbit/s) and recovers within about half a second.
 
 For a release, the largest gains are in that order: loss handling over TCP (a datagram transport, see
-[Future transports](#future-transports), avoids head-of-line blocking outright), then the server's send backlog, then jitter.
+[Future transports](#future-transports), avoids head-of-line blocking outright), then jitter. The server's send backlog, second in that list before, is done
+([multiplayer-congestion.md](multiplayer-congestion.md)).
 
 ### Caveats
 
@@ -87,9 +94,9 @@ For a release, the largest gains are in that order: loss handling over TCP (a da
   rather than dropping, as many home routers do.
 - Few runs per step: some rows rest on one clean run (0.5 % and 2 % packet loss in the ladder, the congested line, 1 s dropouts).
   Runs before 19:28 UTC used the older DISTURBED rule; the pooled page lists which reports are in.
-- The stress tour runs its steps back to back. At the packet layer "Half-second round trip" inherits the backlog of "Barely
-  usable" and measures recovery from it, not 500 ms of delay; the application layers start it clean. Put a recovery step
-  between them before using that step for anything else.
+- The stress tour of these results ran its steps back to back, so at the packet layer "Half-second round trip" inherited the
+  backlog of "Barely usable". The tour now puts a 40 s recovery step on a clean link after every impairment, so each one starts
+  clean and its recovery is measured; cumulative degradation has its own tour, `release-recovery`.
 - The game's RTT figure under jitter is not monotonic in the setting (15 ms gave 123 ms, 30 ms gave 102 ms, at every layer);
   judge jitter by snapshot gaps and outcomes.
 - Longest underrun for outages and collapsed links comes from run 6 and the 2026-12-19 stress rerun only: earlier reports
@@ -112,7 +119,15 @@ npm run lab:packet                                      # interactive, as npm ru
 npm run lab:packet -- --run-tours release-ladder-packet release-ladder-message release-ladder-stream
 node lab/packet/summarize.mjs --compact lab/results/<run>-release-ladder-* ... --out comparison.md
 python3 lab/packet/validate.py [--quick]                # in WSL: re-check the helper and netem (about 4 min)
+npm run lab:packet -- --run-tours release-recovery-packet --outbound legacy --deflate off   # the old server, for comparison
+node lab/packet/summarize.mjs --congestion lab/results/<run>-release-recovery-packet-* ... --out congestion.md
 ```
+
+Packet-layer tours connect each player's link straight to the game server (direct mode): the lab's stream proxy hands the
+accepted socket to the server's HTTP listener, so the impaired TCP connection ends in the game server's own socket and its send
+buffer and `bufferedAmount` are the ones the server sees. `--proxied` keeps the relays of the other layers in between (they
+buffer on their own and hide congestion from the server). `--outbound legacy|fresh` and `--deflate on|off` choose the server's
+send policy and compression; reports carry them in their names (`-legacy`, `-nodeflate`, `-proxied`).
 
 It needs a Linux Node 22 or later inside WSL (a user-local install under `~/.local/opt` is found), `npm run lab:build` done, and
 Chrome on Windows. In the packet lab, tours run in a visible window unless `--headless` is given: headless Chrome on Windows
@@ -157,6 +172,9 @@ layer cannot make are left out and the report says so: the stream layer cannot l
   CUBIC on both ends, which is also what a Linux server would use. Chrome on Windows would retransmit with Windows' TCP; the
   difference is in details such as the minimum timeout (Linux 200 ms, Windows 300 ms).
 - The **lab channel** (clock, measurements, commands) and the server view use the control link, which is never impaired.
+- In **direct mode** (packet tours by default) nothing in the namespace sits between a player's link and the game server, and the
+  lab reads the server socket's kernel queue (`ss`: send queue, not yet sent) and netem's backlog once a second for the report.
+  A step's netem settings are applied as one change (`Network.transaction`), so a step never passes through a half-set link.
 
 ### Why impairment is applied where packets arrive
 

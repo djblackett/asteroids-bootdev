@@ -3,6 +3,8 @@ import { seededRng } from '../../src/core/rng';
 import { DIRECTIONS, PLAYERS, SHAPED_LAYERS, cleanConditions, cleanPlayer, type Conditions, type Direction, type PlayerKey, type ShapedLayer } from '../shared/conditions';
 import type { Command } from '../shared/commands';
 import { netemSettings, type PacketControl } from './packet';
+import type { Socket } from 'node:net';
+import type { PerMessageDeflateOptions } from 'ws';
 import { startMessageProxy, startStreamProxy, type MessageProxy, type StreamProxy } from './proxies';
 import { Shaper, realClock, type Clock } from './shaper';
 
@@ -11,6 +13,8 @@ export type NetCommand = Extract<Command, { type: 'net' | 'stall' | 'blackout' |
 
 /** What a packet-layer command says when the lab is not running in the packet lab. */
 export const NO_PACKET_LAYER = 'the packet layer needs the packet lab (npm run lab:packet, docs/multiplayer-packet-lab.md)';
+/** What a message- or stream-layer command says when the players are connected straight to the server (`direct`). */
+export const DIRECT_ONLY_PACKET = 'the players are connected straight to the server here (direct mode): only the packet layer, blackouts and drops (run with --proxied for the others)';
 
 interface Chain {
   shapers: Record<ShapedLayer, Record<Direction, Shaper>>;
@@ -33,6 +37,13 @@ export interface NetworkOptions {
   publicHost?: string;
   /** Real packet-level impairment on each player's own link (the packet lab). */
   packet?: PacketControl;
+  /**
+   * Direct mode: each player's connections go straight to the game server's HTTP server (proxies.ts), with no relay in between, so
+   * the only impairment is the packet layer's.
+   */
+  direct?: (socket: Socket) => void;
+  /** The compression the message proxy offers the browser (the game server's own settings), or none. */
+  deflate?: PerMessageDeflateOptions | false;
 }
 
 export class Network {
@@ -43,6 +54,9 @@ export class Network {
   private readonly applied = new Map<string, string>();
   private readonly clock: Clock;
   private seed: number;
+  /** Inside `transaction`: the players whose packet-layer settings changed, sent once it ends. */
+  private holding = 0;
+  private readonly unsynced = new Set<PlayerKey>();
 
   private constructor(private readonly options: NetworkOptions) {
     this.clock = options.clock ?? realClock;
@@ -53,8 +67,8 @@ export class Network {
     const network = new Network(options);
     for (const [index, player] of PLAYERS.entries()) {
       const shapers = network.makeShapers(player, index);
-      const message = await startMessageProxy(options.upstream, shapers.message);
-      const stream = await startStreamProxy(options.basePort ? options.basePort + index : 0, message.port, shapers.stream, options.hosts?.[index] ?? options.host);
+      const message = await startMessageProxy(options.upstream, shapers.message, options.deflate ?? false);
+      const stream = await startStreamProxy(options.basePort ? options.basePort + index : 0, options.direct ?? message.port, shapers.stream, options.hosts?.[index] ?? options.host);
       network.chains.set(player, { shapers, stream, message });
     }
     return network;
@@ -63,6 +77,11 @@ export class Network {
   /** Whether packet-layer commands can be carried out here. */
   get packetLayer(): boolean {
     return !!this.options.packet;
+  }
+
+  /** Whether the players are connected straight to the server (only the packet layer impairs them). */
+  get direct(): boolean {
+    return !!this.options.direct;
   }
 
   private makeShapers(player: PlayerKey, index: number): Chain['shapers'] {
@@ -98,6 +117,7 @@ export class Network {
 
   apply(command: NetCommand): void {
     if (((command.type === 'net' && command.layer === 'packet') || command.type === 'blackout') && !this.options.packet) throw new Error(NO_PACKET_LAYER);
+    if (this.options.direct && ((command.type === 'net' && command.layer !== 'packet') || command.type === 'stall')) throw new Error(DIRECT_ONLY_PACKET);
     switch (command.type) {
       case 'net':
         for (const p of command.targets) for (const dir of command.dirs) Object.assign(this.conditions[p][command.layer][dir], command.patch);
@@ -149,10 +169,33 @@ export class Network {
     this.changed(command.targets);
   }
 
+  /**
+   * Runs `fn` and sends the packet layer only the settings it ended with: a tour step's `clear all` followed by its own settings
+   * changes netem once, in place, where sent one at a time the clean link in between would delete the qdisc and lose whatever it
+   * held queued (a backlog the next step should inherit, or a recovery should drain).
+   */
+  transaction(fn: () => void): void {
+    this.holding++;
+    try {
+      fn();
+    } finally {
+      this.holding--;
+      if (this.holding === 0 && this.unsynced.size) {
+        const players = [...this.unsynced];
+        this.unsynced.clear();
+        this.syncPacket(players);
+      }
+    }
+  }
+
   /** Sends the packet layer's settings to the kernel where they changed. */
   private syncPacket(players: readonly PlayerKey[]): void {
     const packet = this.options.packet;
     if (!packet) return;
+    if (this.holding > 0) {
+      for (const p of players) this.unsynced.add(p);
+      return;
+    }
     for (const p of players) {
       for (const dir of DIRECTIONS) {
         const settings = netemSettings(this.conditions[p].packet[dir], this.conditions[p].blackout[dir]);
@@ -185,10 +228,11 @@ export class Network {
 
   /** Running totals: bytes on the TCP stream (WebSocket framing included, TCP/IP headers not), and messages lost. */
   counters(player: PlayerKey): { upBytes: number; downBytes: number; upDropped: number; downDropped: number; queuedDownBytes: number } {
-    const { shapers } = this.chain(player);
+    const { shapers, stream } = this.chain(player);
+    const direct = this.options.direct ? stream.bytes() : null;
     return {
-      upBytes: shapers.stream.up.deliveredBytes,
-      downBytes: shapers.stream.down.deliveredBytes,
+      upBytes: direct?.up ?? shapers.stream.up.deliveredBytes,
+      downBytes: direct?.down ?? shapers.stream.down.deliveredBytes,
       upDropped: shapers.message.up.dropped,
       downDropped: shapers.message.down.dropped,
       queuedDownBytes: shapers.message.down.queuedBytes + shapers.stream.down.queuedBytes,

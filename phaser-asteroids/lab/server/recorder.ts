@@ -1,6 +1,7 @@
 /** Collects what was measured while each set of conditions was in force, and writes the report. */
 import { PLAYERS, type PlayerKey } from '../shared/conditions';
 import { emptySample, stats, type ClientSample } from '../shared/measure';
+import type { OutboundStats, OutboundView } from '../../src/net/server/outbound';
 import type { LinkDelta } from './packet';
 
 /** A frame longer than this missed at least one 60 Hz refresh by a clear margin. */
@@ -26,6 +27,15 @@ export const IDLE_FRACTION = 0.25;
 export const CENSOR_AFTER_SAMPLES = 2;
 /** A step is DISTURBED when more than this share of a page's samples had to be left out. */
 export const CENSOR_LIMIT = 0.25;
+/**
+ * Recovery (docs/multiplayer-congestion.md): a client is fresh again once every snapshot it holds is younger than `FRESH_AGE_MS`
+ * (by the server's clock), for `FRESH_HOLD_MS` without a break. A page reports every `SAMPLE_MS`.
+ */
+export const FRESH_AGE_MS = 300;
+export const FRESH_HOLD_MS = 2000;
+export const SAMPLE_MS = 500;
+/** A step that starts with snapshots this old inherited a backlog from the one before it: it is not an independent measurement. */
+export const INHERITED_AGE_MS = 1000;
 
 export interface HostReport {
   serverTickHz: number | null;
@@ -66,6 +76,10 @@ interface PlayerTotals {
   events: string[];
   /** The packet lab's kernel counters (empty elsewhere). */
   link: LinkTotals;
+  /** The server's outbound queue for this player (docs/multiplayer-congestion.md). */
+  out: OutTotals;
+  /** Snapshot age over the step, a sample at a time (the largest age in each), for recovery. */
+  age: AgeTrack;
   /** The latest sample, held until the next shows the browser did not pause around it. */
   pending: ClientSample | null;
   censorLeft: number;
@@ -86,6 +100,36 @@ interface LinkTotals {
   rttMs: number[];
   rtoMaxMs: number;
   backoffReadings: number;
+  upWireBytes: number;
+  downWireBytes: number;
+  sendQMax: number;
+  notsentMax: number;
+  backlogMax: number;
+}
+
+interface OutTotals {
+  readings: number;
+  offered: number;
+  sent: number;
+  superseded: number;
+  probes: number;
+  drains: number;
+  appBytes: number;
+  intervalTicks: number[];
+  queueMs: number[];
+  inflightMsMax: number;
+  bufferedMax: number;
+  deliveryKbps: number[];
+}
+
+const outTotals = (): OutTotals => ({ readings: 0, offered: 0, sent: 0, superseded: 0, probes: 0, drains: 0, appBytes: 0, intervalTicks: [], queueMs: [], inflightMsMax: 0, bufferedMax: 0, deliveryKbps: [] });
+
+interface AgeTrack {
+  first: number | null;
+  last: number | null;
+  /** When the current fresh spell began (ms since the measured part of the step began), and when one first lasted. */
+  freshSince: number | null;
+  freshAt: number | null;
 }
 
 const linkTotals = (): LinkTotals => ({
@@ -101,6 +145,11 @@ const linkTotals = (): LinkTotals => ({
   rttMs: [],
   rtoMaxMs: 0,
   backoffReadings: 0,
+  upWireBytes: 0,
+  downWireBytes: 0,
+  sendQMax: 0,
+  notsentMax: 0,
+  backlogMax: 0,
 });
 
 interface Segment {
@@ -124,6 +173,8 @@ const totals = (): PlayerTotals => ({
   ticks: 0,
   events: [],
   link: linkTotals(),
+  out: outTotals(),
+  age: { first: null, last: null, freshSince: null, freshAt: null },
   pending: null,
   censorLeft: 0,
   censoredSamples: 0,
@@ -210,6 +261,38 @@ export interface PlayerReport {
   tcpRtoMaxMs: number | null;
   /** Readings that found a connection in retransmission backoff. */
   tcpBackoffReadings: number | null;
+  /**
+   * Congestion (docs/multiplayer-congestion.md). Snapshot age: the largest, and the largest in the step's first and last
+   * samples (a first one over `INHERITED_AGE_MS` means the step inherited a backlog). Fresh after: from the start of the measured
+   * part until snapshots stayed younger than `FRESH_AGE_MS` for `FRESH_HOLD_MS` (the measured length if they never did, with
+   * `stillStale`).
+   */
+  snapshotAgeMaxMs: number | null;
+  ageAtStartMs: number | null;
+  ageAtEndMs: number | null;
+  freshAfterMs: number | null;
+  stillStale: boolean;
+  /**
+   * The server's side: snapshots it wrote to this player per second, the share of those it offered that a newer one replaced
+   * unsent, the snapshot interval (ticks; 2 is the full 30 Hz), its queueing estimate, the oldest snapshot out unacknowledged and
+   * the most waiting in user space (KiB), the uncompressed payload rate it wrote, probes and drains.
+   */
+  outSnapshotsPerSec: number | null;
+  outSupersededPct: number | null;
+  outIntervalP50Ticks: number | null;
+  outIntervalMaxTicks: number | null;
+  outQueueP95Ms: number | null;
+  outInflightMaxMs: number | null;
+  outBufferedMaxKiB: number | null;
+  outAppKbps: number | null;
+  outDeliveryP50Kbps: number | null;
+  outDrains: number | null;
+  /** The kernel's side (packet lab): the server end's send queue and unsent bytes (KiB), netem's down queue (packets), wire rates. */
+  tcpSendQMaxKiB: number | null;
+  tcpNotsentMaxKiB: number | null;
+  netemBacklogMax: number | null;
+  linkDownKbps: number | null;
+  linkUpKbps: number | null;
   downKbps: number | null;
   upKbps: number | null;
   messagesDropped: number;
@@ -297,6 +380,8 @@ export class Recorder {
     for (const v of sample.controlGapMs ?? []) into.samples.controlGapMs.push(v);
     into.samples.hiddenMs += sample.hiddenMs ?? 0;
     const paused = (sample.controlGapMs ?? []).some((gap) => gap - CLOCK_INTERVAL_MS >= CLIENT_PAUSE_MS) || (sample.hiddenMs ?? 0) > 0;
+    // A paused page says nothing about the network's freshness either way.
+    if (!paused) this.trackAge(into, sample);
     if (paused) {
       if (into.pending) into.censoredSamples++;
       into.pending = null;
@@ -311,6 +396,45 @@ export class Recorder {
     }
     if (into.pending) commit(into, into.pending);
     into.pending = sample;
+  }
+
+  /** Snapshot age, sample by sample (a sample with no snapshot age at all, as when disconnected, is stale). */
+  private trackAge(into: PlayerTotals, sample: ClientSample): void {
+    const s = this.segments[this.segments.length - 1] as Segment;
+    const ages = sample.snapshotAgeMs ?? [];
+    const age = ages.length ? Math.max(...ages) : Infinity;
+    const a = into.age;
+    if (Number.isFinite(age)) {
+      a.first ??= age;
+      a.last = age;
+    }
+    // The sample covers the half second before it arrived.
+    const at = Math.max(0, this.now() - s.startedAt - s.settleMs - SAMPLE_MS);
+    if (age < FRESH_AGE_MS) {
+      a.freshSince ??= at;
+      if (a.freshAt === null && at + SAMPLE_MS - a.freshSince >= FRESH_HOLD_MS) a.freshAt = a.freshSince;
+    } else {
+      a.freshSince = null;
+    }
+  }
+
+  /** The server's outbound queue for one player: counters since the last reading, and its state now. */
+  addOutbound(player: PlayerKey, delta: OutboundStats, view: OutboundView): void {
+    const into = this.measuring(player);
+    if (!into) return;
+    const o = into.out;
+    o.readings++;
+    o.offered += delta.offered;
+    o.sent += delta.sent;
+    o.superseded += delta.superseded;
+    o.probes += delta.probes;
+    o.drains += delta.drains;
+    o.appBytes += delta.snapshotBytes + delta.reliableBytes;
+    o.intervalTicks.push(view.intervalTicks);
+    if (view.queueMs !== null) o.queueMs.push(view.queueMs);
+    if (view.deliveryKbps > 0) o.deliveryKbps.push(view.deliveryKbps);
+    o.inflightMsMax = Math.max(o.inflightMsMax, view.inflightMs);
+    o.bufferedMax = Math.max(o.bufferedMax, view.bufferedBytes);
   }
 
   /** The packet lab's counters over one interval. */
@@ -330,6 +454,11 @@ export class Recorder {
     if (d.rttMs !== null) l.rttMs.push(d.rttMs);
     l.rtoMaxMs = Math.max(l.rtoMaxMs, d.rtoMs ?? 0);
     if (d.backoff) l.backoffReadings++;
+    l.upWireBytes += d.upWireBytes ?? 0;
+    l.downWireBytes += d.downWireBytes ?? 0;
+    l.sendQMax = Math.max(l.sendQMax, d.downSendQ ?? 0);
+    l.notsentMax = Math.max(l.notsentMax, d.downNotsent ?? 0);
+    l.backlogMax = Math.max(l.backlogMax, d.downBacklog ?? 0);
   }
 
   addTraffic(player: PlayerKey, upBytes: number, downBytes: number, dropped: number): void {
@@ -428,6 +557,7 @@ export class Recorder {
           snapshotGapP99Ms: round(stats(s.snapshotGapMs)?.p99),
           snapshotGapMaxMs: round(stats(s.snapshotGapMs)?.max),
           ...linkReport(t.link),
+          ...congestionReport(t, age?.max ?? null, measuredSeconds),
           downKbps: round(per(t.downBytes, 8 / 1000)),
           upKbps: round(per(t.upBytes, 8 / 1000)),
           messagesDropped: t.dropped,
@@ -463,6 +593,37 @@ export class Recorder {
     });
     return { name, createdAt, environment, steps };
   }
+}
+
+function congestionReport(t: PlayerTotals, ageMax: number | null, measuredSeconds: number): Pick<PlayerReport, 'snapshotAgeMaxMs' | 'ageAtStartMs' | 'ageAtEndMs' | 'freshAfterMs' | 'stillStale' | 'outSnapshotsPerSec' | 'outSupersededPct' | 'outIntervalP50Ticks' | 'outIntervalMaxTicks' | 'outQueueP95Ms' | 'outInflightMaxMs' | 'outBufferedMaxKiB' | 'outAppKbps' | 'outDeliveryP50Kbps' | 'outDrains' | 'tcpSendQMaxKiB' | 'tcpNotsentMaxKiB' | 'netemBacklogMax' | 'linkDownKbps' | 'linkUpKbps'> {
+  const o = t.out;
+  const l = t.link;
+  const a = t.age;
+  const per = (n: number, unit = 1): number | null => (measuredSeconds > 0 ? round((n / measuredSeconds) * unit) : null);
+  const seen = a.first !== null || a.freshSince !== null;
+  const stillStale = seen && a.freshAt === null;
+  return {
+    snapshotAgeMaxMs: round(ageMax),
+    ageAtStartMs: round(a.first),
+    ageAtEndMs: round(a.last),
+    freshAfterMs: !seen ? null : a.freshAt !== null ? Math.round(a.freshAt) : Math.round(measuredSeconds * 1000),
+    stillStale,
+    outSnapshotsPerSec: o.readings ? per(o.sent) : null,
+    outSupersededPct: o.readings ? round(o.offered ? (100 * o.superseded) / o.offered : 0) : null,
+    outIntervalP50Ticks: round(stats(o.intervalTicks)?.p50),
+    outIntervalMaxTicks: round(stats(o.intervalTicks)?.max),
+    outQueueP95Ms: round(stats(o.queueMs)?.p95),
+    outInflightMaxMs: o.readings ? Math.round(o.inflightMsMax) : null,
+    outBufferedMaxKiB: o.readings ? round(o.bufferedMax / 1024) : null,
+    outAppKbps: o.readings ? per(o.appBytes, 8 / 1000) : null,
+    outDeliveryP50Kbps: round(stats(o.deliveryKbps)?.p50),
+    outDrains: o.readings ? o.drains : null,
+    tcpSendQMaxKiB: l.readings ? round(l.sendQMax / 1024) : null,
+    tcpNotsentMaxKiB: l.readings ? round(l.notsentMax / 1024) : null,
+    netemBacklogMax: l.readings ? l.backlogMax : null,
+    linkDownKbps: l.readings ? per(l.downWireBytes, 8 / 1000) : null,
+    linkUpKbps: l.readings ? per(l.upWireBytes, 8 / 1000) : null,
+  };
 }
 
 function linkReport(l: LinkTotals): Pick<PlayerReport, 'linkUpLossPct' | 'linkDownLossPct' | 'tcpRetransUpPct' | 'tcpRetransDownPct' | 'tcpRttP50Ms' | 'tcpRttMaxMs' | 'tcpRtoMaxMs' | 'tcpBackoffReadings'> {
@@ -532,6 +693,26 @@ const COLUMNS: Array<[keyof PlayerReport, string]> = [
   ['serverStarvedPct', 'server starved %'],
 ];
 
+/** How congestion was handled, and what the client saw of it (docs/multiplayer-congestion.md). */
+export const CONGESTION: Array<[keyof PlayerReport, string]> = [
+  ['ageAtStartMs', 'age at start ms'],
+  ['snapshotAgeMaxMs', 'snap age max ms'],
+  ['ageAtEndMs', 'age at end ms'],
+  ['freshAfterMs', 'fresh after ms'],
+  ['outSnapshotsPerSec', 'sent /s'],
+  ['outSupersededPct', 'superseded %'],
+  ['outIntervalP50Ticks', 'interval p50'],
+  ['outIntervalMaxTicks', 'interval max'],
+  ['outQueueP95Ms', 'queue p95 ms'],
+  ['outInflightMaxMs', 'unacked max ms'],
+  ['outBufferedMaxKiB', 'buffered max KiB'],
+  ['tcpSendQMaxKiB', 'send-q max KiB'],
+  ['netemBacklogMax', 'netem backlog pkts'],
+  ['outAppKbps', 'payload kbit/s'],
+  ['linkDownKbps', 'wire ↓ kbit/s'],
+  ['outDrains', 'drains'],
+];
+
 const cell = (v: unknown): string => (v === null || v === undefined ? '-' : String(v));
 
 export function reportMarkdown(report: Report): string {
@@ -554,6 +735,11 @@ export function reportMarkdown(report: Report): string {
     for (const key of PLAYERS) lines.push(`| ${key} | ${COLUMNS.map((c) => cell(step.players[key][c[0]])).join(' | ')} |`);
     lines.push('', 'Observed:', '', `| player | ${OBSERVED.map((c) => c[1]).join(' | ')} |`, `|---|${OBSERVED.map(() => '---:').join('|')}|`);
     for (const key of PLAYERS) lines.push(`| ${key} | ${OBSERVED.map((c) => cell(step.players[key][c[0]])).join(' | ')} |`);
+    lines.push('', 'Congestion:', '', `| player | ${CONGESTION.map((c) => c[1]).join(' | ')} |`, `|---|${CONGESTION.map(() => '---:').join('|')}|`);
+    for (const key of PLAYERS) {
+      const r = step.players[key];
+      lines.push(`| ${key} | ${CONGESTION.map((c) => (c[0] === 'freshAfterMs' && r.stillStale ? `never (${cell(r.freshAfterMs)}+)` : c[0] === 'ageAtStartMs' && (r.ageAtStartMs ?? 0) > INHERITED_AGE_MS ? `${cell(r.ageAtStartMs)} (inherited)` : cell(r[c[0]]))).join(' | ')} |`);
+    }
     const events = PLAYERS.flatMap((key) => step.players[key].events.map((e) => `- ${key} ${e}`));
     if (events.length) lines.push('', ...events);
   }

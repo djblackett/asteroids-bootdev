@@ -108,8 +108,13 @@ export type ClientMessage =
   | { t: 'start' }
   /** Host only, in the lobby: co-op or versus. */
   | { t: 'mode'; mode: RoomMode }
-  /** `s` is the sequence number of the first command; the rest follow consecutively. */
-  | { t: 'in'; s: number; c: InputTuple[] }
+  /**
+   * `s` is the sequence number of the first command; the rest follow consecutively. `a`, only to a server whose welcome said
+   * `acks`: the tick of the newest snapshot this client has received (docs/multiplayer-congestion.md).
+   */
+  | { t: 'in'; s: number; c: InputTuple[]; a?: number }
+  /** The newest snapshot's tick, from a client that is not sending inputs (dead, watching, controls held): `a` without commands. */
+  | { t: 'ack'; a: number }
   | { t: 'ping'; c: number };
 
 // --- server -> client --------------------------------------------------------------------------------------------------------
@@ -175,7 +180,11 @@ export interface RoomSummary {
 }
 
 export type ServerMessage =
-  | { t: 'welcome'; v: number; id: string; token: string; name: string; tickRate: number; snapshotEvery: number; resumed: boolean }
+  /**
+   * `acks`: this server paces snapshots by the client's acknowledgements (`a` on `in`, and `ack`); a client sends them only
+   * then. Absent from older servers. `snapshotEvery` is the fastest rate: under congestion snapshots come less often.
+   */
+  | { t: 'welcome'; v: number; id: string; token: string; name: string; tickRate: number; snapshotEvery: number; resumed: boolean; acks?: boolean }
   | { t: 'rooms'; rooms: RoomSummary[] }
   | { t: 'room'; room: RoomInfo; you: string }
   | { t: 'left'; reason: 'left' | 'removed' }
@@ -261,6 +270,7 @@ const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isSaf
 /** The largest jump forward a client's input sequence may make in one message (10 s of ticks): anything else is not a real client. */
 export const MAX_SEQ_JUMP = 600;
 export const MAX_SEQ = 2 ** 31 - 1;
+const isTick = (v: unknown): v is number => isInt(v) && v >= 0 && v <= MAX_SEQ;
 
 /** Clamps a finite number into [lo, hi]; anything else is a protocol violation (returns null). */
 function finiteIn(v: unknown, lo: number, hi: number): number | null {
@@ -362,7 +372,12 @@ export function parseClientMessage(text: string): Parsed<ClientMessage> {
       if (!Array.isArray(raw.c) || raw.c.length === 0 || raw.c.length > MAX_COMMANDS_PER_MESSAGE) return fail('in: commands');
       // Validated here, decoded again by the room: a message with one bad command is refused whole.
       for (const command of raw.c) if (decodeInput(command) === null) return fail('in: command');
-      return { ok: true, value: { t: 'in', s: raw.s, c: raw.c as InputTuple[] } };
+      if (raw.a !== undefined && !isTick(raw.a)) return fail('in: ack');
+      return { ok: true, value: { t: 'in', s: raw.s, c: raw.c as InputTuple[], ...(raw.a !== undefined ? { a: raw.a as number } : {}) } };
+    }
+    case 'ack': {
+      if (!isTick(raw.a)) return fail('ack: tick');
+      return { ok: true, value: { t: 'ack', a: raw.a } };
     }
     case 'ping': {
       if (typeof raw.c !== 'number' || !Number.isFinite(raw.c)) return fail('ping: clock');

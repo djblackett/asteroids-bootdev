@@ -151,7 +151,8 @@ commands, runs `events` at their times, and is measured separately.
 | `floor` | a clean network six times: what this machine measures when nothing is wrong | 2 min |
 | `release-ladder-<layer>` | round trips of 40 to 220 ms, jitter of 15 and 30 ms, loss of 0.5 to 5 % and in bursts, everyone alike | 5.5 min |
 | `release-profiles-<layer>` | home Wi-Fi healthy and busy, 4G good and on the move, a far server, a congested line, short dropouts | 4 min |
-| `release-stress-<layer>` | 250±120 ms with 10 % loss, a half-second round trip, 10 % loss, too little bandwidth, a 5 s outage | 2.5 min |
+| `release-stress-<layer>` | independent impairments, each from a recovered link and followed by a measured 40 s recovery: 250±120 ms with 10 % loss, a half-second round trip, 10 % loss, too little bandwidth, a 5 s outage | 5.7 min |
+| `release-recovery-<layer>` | one cumulative experiment, no settling: sustained 300 and 96 kbit/s, a collapse to 48, recovery, a sudden 500 ms round trip at 200 kbit/s, an 8 s outage, a link flapping between 64 kbit/s and 2 Mbit/s, recovery after each | 4.7 min |
 | `packet-smoke` | packet lab only: one loss step and one blackout, to see the layer work | 1 min |
 | `censor-check-<layer>` | only P1 impaired (loss, bursts, jitter, an outage): does a condition make its own browser pause? | 2.2 min |
 
@@ -165,8 +166,17 @@ command line, which sets them before any client joins and names the report after
 ```bash
 npm run lab:tour -- prediction --prediction legacy --input-policy trim     # report: <time>-prediction-legacy-trim-hybrid
 npm run lab:tour -- prediction --prediction bounded --input-policy catchup
-npm run lab:tour -- interpolation --interpolation fixed                     # report: <time>-interpolation-bounded-catchup-fixed
+npm run lab:tour -- interpolation --interpolation fixed                     # report: <time>-interpolation-bounded-catchup-fixed-fresh
+npm run lab:tour -- release-stress-message --outbound legacy --deflate off   # the server before multiplayer-congestion.md
 ```
+
+`--outbound legacy|fresh` and `--deflate on|off` set the server's snapshot sending and compression
+([multiplayer-congestion.md](multiplayer-congestion.md)); the report name ends with the policy, and `-nodeflate` when compression
+is off. Every report has a third table, **Congestion**, per player: snapshot age at the step's start (marked `inherited` over 1 s),
+its largest and its value at the end, **fresh after** (from the start of the measured part of the step until every snapshot
+stayed under 300 ms old for 2 s; `never` with the step's length as a floor), what the server sent and superseded, its snapshot
+interval, queueing estimate, oldest unacknowledged snapshot and user-space buffer, and in the packet lab the kernel's send
+queue, netem's backlog and the wire rate. `summarize.mjs --congestion` pools those.
 
 In the console page each client's label shows its strategy, and the conditions panel shows the server's policy.
 

@@ -4,9 +4,14 @@
  *   browser ── TCP ──▶ stream proxy (bytes) ── TCP ──▶ message proxy (WebSocket messages) ── TCP ──▶ game server
  *
  * Neither knows anything about the game beyond which message types may be lost.
+ *
+ * In direct mode (the packet lab's default for its packet-layer tours, docs/multiplayer-congestion.md) the stream proxy only
+ * accepts: each connection is handed to the game server's own HTTP server, so the server writes straight into the socket whose
+ * packets netem impairs, and its kernel send buffer and `bufferedAmount` are the real ones. A relay in between would read
+ * everything the server wrote at once and hold it in its own memory, out of the server's sight.
  */
 import { createServer, connect, type Server, type Socket, type AddressInfo } from 'node:net';
-import { WebSocket, WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer, type PerMessageDeflateOptions } from 'ws';
 import { Shaper } from './shaper';
 
 /** Stop reading from a socket while this much is waiting to be forwarded: real TCP backpressure. */
@@ -19,16 +24,23 @@ export interface Pair {
 
 export interface StreamProxy {
   port: number;
+  /** Direct mode: bytes read from and written to the players' sockets, all connections so far (WebSocket framing included). */
+  bytes(): { up: number; down: number };
   /** Reset every connection and refuse new ones until `restore`. */
   cut(): void;
   restore(): void;
   close(): Promise<void>;
 }
 
-/** Forwards a TCP byte stream in both directions through the shapers. */
-export function startStreamProxy(port: number, targetPort: number, shapers: Pair, host = '127.0.0.1'): Promise<StreamProxy> {
+/**
+ * Forwards a TCP byte stream in both directions through the shapers to `target` (a port on the loopback address), or, in direct
+ * mode (`target` a function), hands each accepted connection to it untouched.
+ */
+export function startStreamProxy(port: number, target: number | ((socket: Socket) => void), shapers: Pair, host = '127.0.0.1'): Promise<StreamProxy> {
   const sockets = new Set<Socket>();
   let refusing = false;
+  const closed = { up: 0, down: 0 };
+  const direct = new Set<Socket>();
 
   const pipe = (from: Socket, to: Socket, shaper: Shaper): void => {
     let waiting = 0;
@@ -52,7 +64,20 @@ export function startStreamProxy(port: number, targetPort: number, shapers: Pair
   const server: Server = createServer((client) => {
     client.on('error', () => undefined);
     if (refusing) return void client.resetAndDestroy();
-    const upstream = connect(targetPort, '127.0.0.1');
+    if (typeof target === 'function') {
+      sockets.add(client);
+      direct.add(client);
+      client.on('close', () => {
+        closed.up += client.bytesRead;
+        closed.down += client.bytesWritten;
+        direct.delete(client);
+        sockets.delete(client);
+      });
+      client.setNoDelay(true);
+      target(client);
+      return;
+    }
+    const upstream = connect(target, '127.0.0.1');
     client.setNoDelay(true);
     upstream.setNoDelay(true);
     sockets.add(client);
@@ -73,6 +98,14 @@ export function startStreamProxy(port: number, targetPort: number, shapers: Pair
     server.listen(port, host, () =>
       resolve({
         port: (server.address() as AddressInfo).port,
+        bytes: () => {
+          let { up, down } = closed;
+          for (const s of direct) {
+            up += s.bytesRead;
+            down += s.bytesWritten;
+          }
+          return { up, down };
+        },
         cut: () => {
           refusing = true;
           dropAll();
@@ -96,8 +129,12 @@ export interface MessageProxy {
 }
 
 /** Forwards whole WebSocket messages through the shapers. Only snapshots and input batches can be lost. */
-export function startMessageProxy(upstreamUrl: string, shapers: Pair): Promise<MessageProxy> {
-  const server = new WebSocketServer({ port: 0, host: '127.0.0.1', perMessageDeflate: false });
+/**
+ * `deflate`: the compression the game server would negotiate, offered to the browser, so the bytes the stream and packet layers
+ * carry are the ones a real connection would (the proxy's own connection to the server is on the loopback address, uncompressed).
+ */
+export function startMessageProxy(upstreamUrl: string, shapers: Pair, deflate: PerMessageDeflateOptions | false = false): Promise<MessageProxy> {
+  const server = new WebSocketServer({ port: 0, host: '127.0.0.1', perMessageDeflate: deflate });
   const open = new Set<WebSocket>();
 
   server.on('connection', (client) => {

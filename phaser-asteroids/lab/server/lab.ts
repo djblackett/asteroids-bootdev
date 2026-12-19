@@ -5,6 +5,8 @@ import { PLAYER_LIVES } from '../../src/core/constants';
 import { DEFAULT_PREDICTION, type PredictionStrategyName } from '../../src/net/client/prediction';
 import { DEFAULT_INTERPOLATION, type InterpolationStrategyName } from '../../src/net/client/interpolation';
 import { DEFAULT_INPUT_POLICY, type InputPolicy } from '../../src/net/protocol';
+import type { Session } from '../../src/net/server/gameServer';
+import type { OutboundStats } from '../../src/net/server/outbound';
 import type { Member, Room } from '../../src/net/server/room';
 import type { SnapshotEncoder } from '../../src/net/snapshotCodec';
 import { PLAYERS, describePlayer, summaryText, type PlayerKey } from '../shared/conditions';
@@ -76,6 +78,7 @@ export class Lab {
   loopDelayMs = 0;
   private readonly loop = monitorEventLoopDelay({ resolution: 5 });
   private closing = false;
+  private readonly outboundSeen = new WeakMap<Session, OutboundStats>();
   private tourDone: ((completed: boolean) => void) | null = null;
 
   constructor(private readonly options: LabOptions) {
@@ -217,13 +220,16 @@ export class Lab {
 
   private startStep(step: TourStep, index: number): void {
     const tour = this.runner.tour as Tour;
-    this.batch(() => {
-      this.execute('clear all', 'tour');
-      for (const line of step.set ?? []) {
-        const reply = this.execute(line, 'tour');
-        if (reply.startsWith('error')) this.options.log(`${line}: ${reply}`);
-      }
-    }, false);
+    // One change to the packet layer, not a clean link and then the step's own (network.ts transaction).
+    this.batch(() =>
+      this.options.network.transaction(() => {
+        this.execute('clear all', 'tour');
+        for (const line of step.set ?? []) {
+          const reply = this.execute(line, 'tour');
+          if (reply.startsWith('error')) this.options.log(`${line}: ${reply}`);
+        }
+      }),
+    false);
     const conditions = summaryText(this.options.network.conditions);
     this.recorder.begin(step.title, conditions, step.settleSeconds ?? tour.settleSeconds);
     this.notify({ title: `${tour.title} · ${index + 1}/${tour.steps.length}: ${step.title}`, lines: conditions.split(' | '), kind: 'step' });
@@ -407,9 +413,25 @@ export class Lab {
       if (seconds > 0) Object.assign(t, { upKbps: (up * 8) / seconds / 1000, downKbps: (down * 8) / seconds / 1000 });
       Object.assign(t, { up: counters.upBytes, down: counters.downBytes, dropped: counters.upDropped + counters.downDropped, at: now });
       players[p] = this.diagnostics(p);
+      this.pollOutbound(p);
     }
     this.options.send('viewer', { t: 'diag', players, host: { serverHz: this.serverHz, stallMs: this.loopDelayMs } });
     if (this.runner.tour) this.publishState();
+  }
+
+  /** The server's outbound queue for a player's current connection: what it did since the last reading (a new connection counts from zero). */
+  private pollOutbound(player: PlayerKey): void {
+    const room = this.room();
+    const named = room?.members.filter((m) => m.name === PLAYER_NAMES[player]) ?? [];
+    const member = named.find((m) => m.connected);
+    const session = member ? [...this.options.host.game.sessions].find((s) => s.member === member) : undefined;
+    if (!session) return;
+    const view = session.outbound.view();
+    const before = this.outboundSeen.get(session);
+    const delta = { ...view.stats };
+    if (before) for (const key of Object.keys(delta) as Array<keyof OutboundStats>) delta[key] -= before[key];
+    this.outboundSeen.set(session, { ...view.stats });
+    this.recorder.addOutbound(player, delta, view);
   }
 
   private pollHost(now: number): void {
