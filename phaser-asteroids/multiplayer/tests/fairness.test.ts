@@ -16,7 +16,7 @@ import {
   RAPID_FIRE_DURATION,
 } from '../../src/core/constants';
 import { NO_INPUT, activateRapidFire, respawnPlayer, type PlayerInput } from '../../src/core/player';
-import { CATCHUP_MAX_DEBT, encodeInput, inputQueueLimit } from '../../src/net/protocol';
+import { CATCHUP_CUSHION, CATCHUP_MAX_DEBT, encodeInput, inputQueueLimit } from '../../src/net/protocol';
 import { makeServer, playing, quiet, shipOf, type FakeClient } from './harness';
 
 const TICK = 1 / 60;
@@ -57,6 +57,8 @@ interface Tally {
   maxDebt: number;
   maxQueue: number;
   queueLimitBroken: boolean;
+  /** Commands the server played (applied, not discarded). */
+  played: number;
 }
 
 function runRound(options: {
@@ -86,6 +88,7 @@ function runRound(options: {
     maxDebt: 0,
     maxQueue: 0,
     queueLimitBroken: false,
+    played: 0,
   };
   let kept: Array<ReturnType<typeof encodeInput>> = [];
   let keptFrom = 0;
@@ -107,7 +110,11 @@ function runRound(options: {
     // A queue deeper than the policy allows must be trimmed the moment it is filled, before the next tick runs.
     tally.maxQueue = Math.max(tally.maxQueue, member.queue.length);
     if (member.queue.length > inputQueueLimit(l.room.inputPolicy, member.debt)) tally.queueLimitBroken = true;
+    const ackBefore = member.ack;
+    const queuedBefore = member.queue.length;
     l.server.tick();
+    // Commands taken from the queue this tick (a trim would show as a jump in ack with no queue to take it from).
+    tally.played += Math.min(member.ack - ackBefore, queuedBefore);
     for (const s of l.sim.shots) if (!seen.has(s)) (seen.add(s), tally.shots++);
     for (const b of l.sim.lasers) if (!seen.has(b)) (seen.add(b), tally.lasers++);
     const now = shipOf(l, c);
@@ -226,17 +233,54 @@ describe('catchup fairness: what is timed follows the world clock', () => {
     }
   }, 60_000);
 
-  it('boost: late commands that land in a boost fly boosted, at most the debt cap\'s worth of steps more per boost', () => {
-    // Circling keeps the ship off the walls, so path length is a count of steps. Boost is a window of world time; the commands
-    // played inside it are whichever come, so a ship that held back CATCHUP_MAX_DEBT of them can fly that many more boosted.
+  it('boost: no schedule flies further than on-time delivery, however its commands are held back', () => {
+    // Circling keeps the ship off the walls, so path length is a count of steps. Boost is a window of world time and, since
+    // 2026-12-19, also a budget of the ship's own commands (`boost.travel`): a ship that held CATCHUP_MAX_DEBT of them back and plays
+    // them two a tick inside the window flies no more of them boosted than the boost's duration. Before, it flew up to
+    // CATCHUP_MAX_DEBT more (docs/multiplayer-combat.md measured +157 px a boost for a lag switch timed to the press).
+    // The run ends between boosts (five start at 0, 8, 16, 24 and 32 s; the last ends at 35 s), so that no boost is cut short by
+    // the end of the commands: a ship running a few commands behind would otherwise have more of them left inside its last window.
     const intent = (t: number): PlayerInput => ({ ...NO_INPUT, move: 1, rotate: 1, boost: t % 2 === 0 });
-    const honest = runRound({ ticks: 2000, intent, schedule: onTime, settle: 60 });
+    const honest = runRound({ ticks: 2200, intent, schedule: onTime, settle: 60 });
+    expect(honest.boosts).toBe(5);
     for (const [name, schedule] of SWITCHES) {
-      const t = runRound({ ticks: 2000, intent, schedule, settle: 60 });
-      const extra = t.boosts * CATCHUP_MAX_DEBT * (BOOST_SPEED_MULTIPLIER - 1) * STEP;
-      expect(t.pathLength - honest.pathLength, name).toBeLessThanOrEqual(extra + 1e-6);
+      const t = runRound({ ticks: 2200, intent, schedule, settle: 60 });
+      expect(t.pathLength - honest.pathLength, name).toBeLessThanOrEqual(1e-6);
     }
   }, 60_000);
+
+  it('boost: a lag switch timed to the press gains nothing (the demonstrated exploit)', () => {
+    // Press boost, hold that command and the 23 after it, then send them together: the boost starts late, and the held commands
+    // are played two a tick inside its window. Every boost of the run is pressed the same way.
+    const every = 8 * 60 + 6;
+    const intent = (t: number): PlayerInput => ({ ...NO_INPUT, move: 1, rotate: 0.5, boost: t >= 60 && (t - 60) % every === 0 });
+    const pressHold = (hold: number): Schedule => (t) => !(t >= 60 && (t - 60) % every < hold);
+    const boostedSteps = (t: Tally): number => (t.pathLength - t.played * STEP) / ((BOOST_SPEED_MULTIPLIER - 1) * STEP);
+    const honest = runRound({ ticks: 3 * every, intent, schedule: onTime, settle: 60 });
+    expect(honest.boosts).toBe(3);
+    for (const hold of [6, 12, 18, CATCHUP_MAX_DEBT]) {
+      const t = runRound({ ticks: 3 * every, intent, schedule: pressHold(hold), settle: 60 });
+      expect(t.boosts, `hold ${hold}`).toBe(3);
+      expect(t.played, `hold ${hold}`).toBe(honest.played);
+      // The same commands, boosted no more often: every boost covers its duration in commands, not more.
+      expect(boostedSteps(t), `hold ${hold}`).toBeLessThanOrEqual(boostedSteps(honest) + 1e-6);
+    }
+  });
+
+  it('boost: a tick spent waiting for a late command costs the boost none of its commands', () => {
+    // A 20-tick hiccup in the middle of a boost: the ship waits, then catches up inside the window. A waiting tick spends world
+    // time, not `travel`, so it loses none of the boost's commands to the wait. What it can lose is the commands still queued when the
+    // window ends: catch-up leaves CATCHUP_CUSHION of them waiting, so up to that many are flown after the boost instead of in it.
+    // Had waiting ticks counted against `travel`, it would lose all 20.
+    const intent = (t: number): PlayerInput => ({ ...NO_INPUT, move: 1, rotate: 0.5, boost: t === 10 });
+    const hiccup: Schedule = (t) => !(t >= 60 && t < 80);
+    const honest = runRound({ ticks: 300, intent, schedule: onTime, settle: 60 });
+    const late = runRound({ ticks: 300, intent, schedule: hiccup, settle: 60 });
+    const extra = (BOOST_SPEED_MULTIPLIER - 1) * STEP;
+    expect(late.played).toBe(honest.played);
+    expect(late.pathLength).toBeLessThanOrEqual(honest.pathLength + 1e-6);
+    expect(honest.pathLength - late.pathLength).toBeLessThanOrEqual((CATCHUP_CUSHION + 1) * extra + 1e-6);
+  });
 
   it('boost: no schedule starts boosts more often than on-time delivery', () => {
     const honest = runRound({ ticks: 2000, intent: tap('boost'), schedule: onTime, settle: 60 });

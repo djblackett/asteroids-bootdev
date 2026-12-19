@@ -15,6 +15,8 @@ export interface LaserBeam {
   timer: number;
   lifetime: number;
   hit: Set<object>;
+  /** Online lag compensation: ticks in the past other ships are taken to be when this beam is tested against them (see `Shot.rewind`). */
+  rewind?: number;
 }
 
 /** Where a ray from `start` along `direction` degrees first reaches the screen boundary. */

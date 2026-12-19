@@ -11,6 +11,7 @@ import {
   type ErrorCode,
   type ServerMessage,
 } from '../protocol';
+import { DEFAULT_LAG_COMPENSATION, type LagCompensation } from './compensation';
 import { DEFAULT_OUTBOUND_POLICY, MAX_BUFFERED_BYTES, Outbound, type OutboundPolicy, type SnapshotOffer } from './outbound';
 import { Room, type Claim, type Member, type RoomTiming } from './room';
 
@@ -57,6 +58,8 @@ export interface ServerOptions {
   seed?: number;
   /** How rooms handle late commands (default `catchup`; see `InputPolicy`). */
   inputPolicy?: InputPolicy;
+  /** Ship-versus-ship lag compensation in versus rooms (default `DEFAULT_LAG_COMPENSATION`; null for none; see compensation.ts). */
+  lagCompensation?: LagCompensation | null;
   /** How each connection is sent to (default `fresh`; see outbound.ts). Applies to connections opened from then on. */
   outbound?: OutboundPolicy;
   /** Source of randomness for room codes and identities. Default: `crypto.getRandomValues`. */
@@ -338,7 +341,7 @@ export class GameServer {
         // Inputs that arrive just after leaving a room are normal (they were in flight); they are dropped quietly.
         if (!session.room || !session.member) return;
         if (message.a !== undefined) session.outbound.ack(message.a);
-        if (session.room.receiveInput(session.member, message.s, message.c) === 'violation') {
+        if (session.room.receiveInput(session.member, message.s, message.c, message.v) === 'violation') {
           session.strike('bad_message', 'Input sequence out of range.');
         }
         return;
@@ -422,6 +425,7 @@ export class GameServer {
       public: isPublic,
       timing: this.options.timing,
       ...(this.options.inputPolicy ? { inputPolicy: this.options.inputPolicy } : {}),
+      lagCompensation: this.options.lagCompensation === undefined ? DEFAULT_LAG_COMPENSATION : this.options.lagCompensation,
       ...(this.options.seed !== undefined ? { seed: this.options.seed } : {}),
     });
     this.rooms.set(code, room);

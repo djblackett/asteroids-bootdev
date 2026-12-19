@@ -25,6 +25,10 @@ export interface Tour {
   mode: RoomMode;
   settleSeconds: number;
   steps: TourStep[];
+  /** `empty`: no asteroids, UFOs or pickups, only the ships and what they fire (a duel; docs/multiplayer-combat.md). */
+  arena?: 'empty';
+  /** Which autopilot flies the pages: `explorer` (default, lab/web/bot.ts) or `duellist` (lab/web/duellist.ts). */
+  bot?: 'explorer' | 'duellist';
   /** `packet`: only the packet lab can run it. */
   requires?: 'packet';
   /** For a tour made from a file with variants: the file's name, and the layer this one impairs. */
@@ -49,7 +53,7 @@ export function variantLine(line: string, variant: Variant): string | null {
   return words.some((w) => w.includes('=')) ? words.join(' ') : null;
 }
 
-const STEP_COMMANDS = new Set<Command['type']>(['net', 'preset', 'stall', 'blackout', 'drop', 'clear', 'mark', 'predict', 'inputs', 'interp']);
+const STEP_COMMANDS = new Set<Command['type']>(['net', 'preset', 'stall', 'blackout', 'drop', 'clear', 'mark', 'predict', 'inputs', 'interp', 'compensate']);
 
 /** A `preset` command as the `net` commands it stands for. It replaces the targets' message-layer settings. */
 export function expandPreset(command: Extract<Command, { type: 'preset' }>, presets: Presets): Command[] {
@@ -119,6 +123,8 @@ export function loadTour(json: unknown, presets: Presets): Tour {
     settleSeconds: t.settleSeconds ?? 2,
     steps: t.steps as TourStep[],
     ...(t.requires === 'packet' ? { requires: 'packet' as const } : {}),
+    ...(t.arena === 'empty' ? { arena: 'empty' as const } : {}),
+    ...(t.bot === 'duellist' ? { bot: 'duellist' as const } : {}),
   };
 }
 

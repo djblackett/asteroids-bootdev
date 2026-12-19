@@ -14,11 +14,15 @@
  * netcode before docs/multiplayer-prediction.md; `--interpolation fixed`, the drawing of others before
  * docs/multiplayer-interpolation.md.
  *
+ * --compensation none|rewind:<ms>|... sets the server's ship-versus-ship lag compensation (default rewind:250; reports of any
+ *   other are named for it; docs/multiplayer-combat.md).
+ *
  * And --outbound legacy|fresh (the server's snapshot sending; default fresh) and --deflate on|off (default on):
  * `--outbound legacy --deflate off` is the server before docs/multiplayer-congestion.md. In the packet lab a packet-layer tour
  * connects the players straight to the server (direct mode), so its congestion handling meets the real congested socket;
  * --proxied keeps the relays in between, as every tour had before.
  */
+import { compensationName, DEFAULT_LAG_COMPENSATION } from '../../src/net/server/compensation';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { release, type as osType } from 'node:os';
@@ -46,7 +50,7 @@ const value = (name: string): string | undefined => {
 };
 
 /** Flags that take a value: their values are not tour names. */
-const VALUED = new Set(['--prediction', '--input-policy', '--interpolation', '--tour', '--seed', '--mode', '--port', '--proxy-port', '--public-host', '--outbound', '--deflate']);
+const VALUED = new Set(['--prediction', '--input-policy', '--compensation', '--interpolation', '--tour', '--seed', '--mode', '--port', '--proxy-port', '--public-host', '--outbound', '--deflate']);
 
 /** The server's side of a run: its outbound policy and compression. */
 function serverChoice(): { outbound: OutboundPolicy; deflate: boolean } {
@@ -80,13 +84,15 @@ function configure(stack: Stack): { prediction: string; inputPolicy: string; int
     if (!(INPUT_POLICIES as readonly string[]).includes(policy)) throw new Error(`--input-policy is one of ${INPUT_POLICIES.join(', ')}`);
     stack.lab.setInputPolicy(policy as InputPolicy);
   }
+  const compensation = value('compensation');
+  if (compensation) stack.lab.setCompensation(compensation);
   const interpolation = value('interpolation');
   if (interpolation) {
     if (!isInterpolationStrategy(interpolation)) throw new Error(`--interpolation is one of ${INTERPOLATION_STRATEGY_NAMES.join(', ')}`);
     stack.lab.execute(`interp all ${interpolation}`);
   }
   const chosen = { prediction: stack.lab.prediction.p1, inputPolicy: stack.lab.inputPolicy, interpolation: stack.lab.interpolation.p1 };
-  Object.assign(stack.environment, chosen);
+  Object.assign(stack.environment, chosen, { compensation: stack.lab.compensation });
   return chosen;
 }
 
@@ -170,7 +176,7 @@ async function runTour(tour: Tour): Promise<void> {
   const server = serverChoice();
   // Straight to the server for packet-layer tours: no relay to hide the congested socket from it.
   const direct = PACKET && !flag('proxied') && tour.requires === 'packet';
-  const stack = await startStack({ root, seed: tour.seed, mode: tour.mode, mortal: flag('mortal'), log: (line) => console.log(line), ...packetOptions, ...server, direct });
+  const stack = await startStack({ root, seed: tour.seed, mode: tour.mode, ...(tour.arena ? { arena: tour.arena } : {}), ...(tour.bot ? { bot: tour.bot } : {}), mortal: flag('mortal'), log: (line) => console.log(line), ...packetOptions, ...server, direct });
   let browser: LabBrowser | null = null;
   try {
     describeEnvironment(stack, tour.seed, tour.mode);
@@ -183,7 +189,7 @@ async function runTour(tour: Tour): Promise<void> {
     await sleep(WARMUP_MS);
     await stack.lab.startTour(tour);
     const suffix = `-${server.outbound}${server.deflate ? '' : '-nodeflate'}${PACKET && !direct && tour.requires === 'packet' ? '-proxied' : ''}`;
-    console.log(`report: ${stack.writeReport(`${tour.name}-${prediction}-${inputPolicy}-${interpolation}${suffix}`)}`);
+    console.log(`report: ${stack.writeReport(`${tour.name}-${prediction}-${inputPolicy}-${interpolation}${stack.lab.compensation === compensationName(DEFAULT_LAG_COMPENSATION) ? '' : `-${stack.lab.compensation.replaceAll(':', '_')}`}${suffix}`)}`);
   } finally {
     stack.lab.dispose();
     await browser?.close();

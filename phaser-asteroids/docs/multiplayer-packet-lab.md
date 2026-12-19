@@ -121,6 +121,7 @@ node lab/packet/summarize.mjs --compact lab/results/<run>-release-ladder-* ... -
 python3 lab/packet/validate.py [--quick]                # in WSL: re-check the helper and netem (about 4 min)
 npm run lab:packet -- --run-tours release-recovery-packet --outbound legacy --deflate off   # the old server, for comparison
 node lab/packet/summarize.mjs --congestion lab/results/<run>-release-recovery-packet-* ... --out congestion.md
+npm run lab:packet -- --run-tours combat-fairness       # versus duels, without and with lag compensation (multiplayer-combat.md)
 ```
 
 Packet-layer tours connect each player's link straight to the game server (direct mode): the lab's stream proxy hands the

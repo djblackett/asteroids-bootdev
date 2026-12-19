@@ -124,7 +124,7 @@ export interface SimResult {
 
 const TICK_MS = 1000 / 60;
 
-class Link {
+export class Link {
   private readonly queue: Array<{ at: number; text: string }> = [];
   private head = 0;
   private lastAt = 0;
@@ -214,7 +214,8 @@ export function runSim(scenario: SimScenario, options: SimOptions): SimResult {
       onState: () => () => undefined,
       send: (m: ClientMessage) => {
         const text = JSON.stringify(m);
-        if (m.t === 'in') digest = hash(digest, `${index}${text}`);
+        // The commands, not the screen they were made by: `v` (lag compensation) depends on how the client draws, not on the game.
+        if (m.t === 'in') digest = hash(digest, `${index}${m.v === undefined ? text : JSON.stringify({ ...m, v: undefined })}`);
         up.send(now, text);
         return true;
       },

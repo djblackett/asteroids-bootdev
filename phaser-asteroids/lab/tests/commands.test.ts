@@ -32,6 +32,12 @@ describe('commands', () => {
     expect(error('net p1 stream loss=2')).toMatch(/packet layer/);
   });
 
+  it('switches lag compensation by name, and refuses names the server would not take', () => {
+    expect(command('compensate rewind:250')).toEqual({ type: 'compensate', name: 'rewind:250' });
+    expect(command('compensate none')).toEqual({ type: 'compensate', name: 'none' });
+    for (const line of ['compensate', 'compensate rewind', 'compensate rewind:0', 'compensate sideways:100']) expect(error(line), line).toBeTruthy();
+  });
+
   it('rejects mistakes with a reason', () => {
     for (const line of ['', 'fly', 'net', 'net p5 latency=1', 'net p1 speed=3', 'net p1 latency=-4', 'net p1 loss=101', 'net p1', 'stall p1', 'stall p1 2 sideways', 'drop p1 0', 'view p9', 'overlay ghosts on', 'bot p1 maybe', 'tour run', 'predict p1', 'predict p1 psychic', 'inputs', 'inputs drop']) {
       expect(error(line), line).toBeTruthy();

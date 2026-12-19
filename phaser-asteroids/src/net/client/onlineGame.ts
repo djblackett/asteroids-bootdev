@@ -93,6 +93,9 @@ export class OnlineGame {
   private nextSeq = 0;
   private outbox: InputTuple[] = [];
   private outboxFirst = 0;
+  /** The render tick of the last frame drawn (what the player is looking at), and of the frame the batch's first command was made by. */
+  private viewTick: number | null = null;
+  private outboxView: number | null = null;
   private releasedTick = -1;
   private releasedRound = -1;
   /** The newest snapshot's tick (room ticks only grow, across rounds too), and the newest one acknowledged, and when. */
@@ -222,6 +225,8 @@ export class OnlineGame {
   }
 
   private resetRound(): void {
+    this.viewTick = null;
+    this.outboxView = null;
     this.buffer.clear();
     this.interpolator.reset();
     this.predictor.reset();
@@ -257,7 +262,10 @@ export class OnlineGame {
         return;
       }
       const seq = this.nextSeq++;
-      if (this.outbox.length === 0) this.outboxFirst = seq;
+      if (this.outbox.length === 0) {
+        this.outboxFirst = seq;
+        this.outboxView = this.viewTick;
+      }
       this.outbox.push(encodeInput(input));
       const result = this.predictor.applyLocal(seq, input);
       const ship = this.myShip ?? undefined;
@@ -285,7 +293,10 @@ export class OnlineGame {
   private flush(): void {
     if (this.outbox.length === 0) return;
     const ack = this.conn.snapshotAcks && this.newestTick > this.ackedTick ? { a: this.newestTick } : {};
-    if (this.conn.send({ t: 'in', s: this.outboxFirst, c: this.outbox, ...ack })) {
+    // What the player was looking at, so the server can judge shots against it (lag compensation, docs/multiplayer-combat.md).
+    // Only a real tick: the server refuses a whole batch with a bad one (before the clock is known, the render tick is not a number).
+    const view = this.outboxView !== null && Number.isFinite(this.outboxView) && this.outboxView >= 0 ? { v: Math.round(this.outboxView * 10) / 10 } : {};
+    if (this.conn.send({ t: 'in', s: this.outboxFirst, c: this.outbox, ...ack, ...view })) {
       this.inputsSentAt = this.now();
       if ('a' in ack) this.acked();
     }
@@ -342,6 +353,7 @@ export class OnlineGame {
     const myShip = newest?.me ? this.myShip : null;
     const remote = this.interpolator.render(this.now(), myShip);
     if (!remote || !newest) return null;
+    this.viewTick = this.interpolator.renderTick(this.now());
     const { to } = remote;
 
     const asteroids = remote.asteroids.map((a) => this.drawableAsteroid(a));

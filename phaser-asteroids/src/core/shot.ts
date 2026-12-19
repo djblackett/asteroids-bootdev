@@ -10,6 +10,12 @@ export interface Shot {
   /** Frozen at firing time. Absent on legacy/test projectiles means an ordinary bullet. */
   charged?: boolean;
   alive: boolean;
+  /**
+   * Online lag compensation (`GameSim.lagCompensation`): how many ticks in the past other ships are taken to be when this shot is
+   * tested against them, and how much that falls each tick of its flight. Absent: ships are where they are now.
+   */
+  rewind?: number;
+  rewindFade?: number;
 }
 
 /** `rotationDegrees` uses the Pygame convention (0 = Down). */

@@ -76,6 +76,8 @@ interface PlayerTotals {
   events: string[];
   /** The packet lab's kernel counters (empty elsewhere). */
   link: LinkTotals;
+  combat: CombatCounts;
+  shotIds: ShotIds;
   /** The server's outbound queue for this player (docs/multiplayer-congestion.md). */
   out: OutTotals;
   /** Snapshot age over the step, a sample at a time (the largest age in each), for recovery. */
@@ -85,6 +87,33 @@ interface PlayerTotals {
   censorLeft: number;
   censoredSamples: number;
   seenSamples: number;
+}
+
+/** What a player fired and hit, by the server's events, and how many of their shots their own page drew hitting. */
+export interface CombatCounts {
+  shots: number;
+  shotHits: number;
+  lasers: number;
+  laserHits: number;
+  /** Hits by others' shots and beams on this player. */
+  taken: number;
+  drawnShots: number;
+  seenHits: number;
+}
+
+const combatCounts = (): CombatCounts => ({ shots: 0, shotHits: 0, lasers: 0, laserHits: 0, taken: 0, drawnShots: 0, seenHits: 0 });
+
+const freshShotIds = (): Record<PlayerKey, { seen: Set<string>; hit: Set<string> }> => ({
+  p1: { seen: new Set(), hit: new Set() },
+  p2: { seen: new Set(), hit: new Set() },
+  p3: { seen: new Set(), hit: new Set() },
+  p4: { seen: new Set(), hit: new Set() },
+});
+
+/** Shot by shot: the projectiles a player's page drew hitting and the ones the server counted, as `round:id`. */
+interface ShotIds {
+  seen: string[];
+  hit: string[];
 }
 
 interface LinkTotals {
@@ -173,6 +202,8 @@ const totals = (): PlayerTotals => ({
   ticks: 0,
   events: [],
   link: linkTotals(),
+  combat: combatCounts(),
+  shotIds: { seen: [], hit: [] },
   out: outTotals(),
   age: { first: null, last: null, freshSince: null, freshAt: null },
   pending: null,
@@ -299,6 +330,24 @@ export interface PlayerReport {
   serverQueueMean: number | null;
   serverQueueMax: number | null;
   serverStarvedPct: number | null;
+  /**
+   * Combat (versus; docs/multiplayer-combat.md): projectiles and beams fired and the ship hits they scored, by the server; the
+   * shots this player's page drew touching another ship; hits taken. A tour that does not fight leaves them at 0.
+   */
+  shotsFired: number;
+  shotHits: number;
+  seenShotHits: number;
+  lasersFired: number;
+  laserHits: number;
+  hitsTaken: number;
+  /** Server's shot hits against the hits the shooter's screen showed (%; totals, not shot by shot; null with none seen). */
+  seenAgreementPct: number | null;
+  /**
+   * Shot by shot: of the projectiles this player's page drew hitting, the share the server did not count; of those the server
+   * counted, the share the page never drew hitting. 0 and 0 is full agreement. Null with none of either.
+   */
+  seenMissedPct: number | null;
+  hitUnseenPct: number | null;
   events: string[];
 }
 
@@ -322,6 +371,8 @@ const round = (v: number | null | undefined, places = 1): number | null => (v ==
 
 export class Recorder {
   private segments: Segment[] = [];
+  /** Every seen and every counted hit of the tour, by shooter (see `addHitShot`). */
+  private allShotIds: Record<PlayerKey, { seen: Set<string>; hit: Set<string> }> = freshShotIds();
 
   constructor(private readonly now: () => number = () => performance.now()) {}
 
@@ -353,6 +404,7 @@ export class Recorder {
 
   reset(): void {
     this.segments = [];
+    this.allShotIds = freshShotIds();
   }
 
   /** How the machine itself did over the last `seconds`. */
@@ -373,12 +425,16 @@ export class Recorder {
   }
 
   addSample(player: PlayerKey, sample: ClientSample): void {
+    for (const id of sample.seenHitIds ?? []) this.allShotIds[player].seen.add(id);
     const into = this.measuring(player);
     if (!into) return;
     into.seenSamples++;
     // What a pause says about the browser is always kept; what was measured around it is not.
     for (const v of sample.controlGapMs ?? []) into.samples.controlGapMs.push(v);
     into.samples.hiddenMs += sample.hiddenMs ?? 0;
+    into.combat.drawnShots += sample.ownShots ?? 0;
+    into.combat.seenHits += sample.seenHits ?? 0;
+    into.shotIds.seen.push(...(sample.seenHitIds ?? []));
     const paused = (sample.controlGapMs ?? []).some((gap) => gap - CLOCK_INTERVAL_MS >= CLIENT_PAUSE_MS) || (sample.hiddenMs ?? 0) > 0;
     // A paused page says nothing about the network's freshness either way.
     if (!paused) this.trackAge(into, sample);
@@ -477,6 +533,22 @@ export class Recorder {
     if (starved) into.starvedTicks++;
   }
 
+  /**
+   * One of `player`'s projectiles the server counted as a ship hit (`round:id`). Kept for the whole tour as well as for the step,
+   * so a hit near a step's edge is still matched with what the page drew a moment before or after.
+   */
+  addHitShot(player: PlayerKey, id: string): void {
+    this.allShotIds[player].hit.add(id);
+    this.measuring(player)?.shotIds.hit.push(id);
+  }
+
+  /** The server's combat events for one player (lab.ts tallyCombat). */
+  addCombat(player: PlayerKey, counts: Partial<CombatCounts>): void {
+    const into = this.measuring(player);
+    if (!into) return;
+    for (const [k, v] of Object.entries(counts) as Array<[keyof CombatCounts, number]>) into.combat[k] += v;
+  }
+
   /** Disconnects, reconnects, kicks: kept even while settling. */
   addEvent(player: PlayerKey, text: string): void {
     const s = this.segments[this.segments.length - 1];
@@ -564,6 +636,23 @@ export class Recorder {
           serverQueueMean: round(stats(t.serverQueue)?.mean, 2),
           serverQueueMax: stats(t.serverQueue)?.max ?? null,
           serverStarvedPct: round(t.ticks ? (100 * t.starvedTicks) / t.ticks : null, 2),
+          shotsFired: t.combat.shots,
+          shotHits: t.combat.shotHits,
+          seenShotHits: t.combat.seenHits,
+          lasersFired: t.combat.lasers,
+          laserHits: t.combat.laserHits,
+          hitsTaken: t.combat.taken,
+          seenAgreementPct: round(t.combat.seenHits ? (100 * t.combat.shotHits) / t.combat.seenHits : null, 0),
+          seenMissedPct: (() => {
+            const seen = new Set(t.shotIds.seen);
+            const missed = [...seen].filter((id) => !this.allShotIds[key].hit.has(id)).length;
+            return round(seen.size ? (100 * missed) / seen.size : null, 0);
+          })(),
+          hitUnseenPct: (() => {
+            const hit = new Set(t.shotIds.hit);
+            const unseen = [...hit].filter((id) => !this.allShotIds[key].seen.has(id)).length;
+            return round(hit.size ? (100 * unseen) / hit.size : null, 0);
+          })(),
           events: t.events,
         };
       }
@@ -713,6 +802,19 @@ export const CONGESTION: Array<[keyof PlayerReport, string]> = [
   ['outDrains', 'drains'],
 ];
 
+/** Who hit whom, by the server and by the shooter's own screen (docs/multiplayer-combat.md); shown when anyone fired. */
+export const COMBAT: Array<[keyof PlayerReport, string]> = [
+  ['shotsFired', 'shots'],
+  ['shotHits', 'shot hits'],
+  ['seenShotHits', 'hits seen'],
+  ['seenAgreementPct', 'server / seen %'],
+  ['seenMissedPct', 'seen, not counted %'],
+  ['hitUnseenPct', 'counted, not seen %'],
+  ['lasersFired', 'lasers'],
+  ['laserHits', 'laser hits'],
+  ['hitsTaken', 'hits taken'],
+];
+
 const cell = (v: unknown): string => (v === null || v === undefined ? '-' : String(v));
 
 export function reportMarkdown(report: Report): string {
@@ -740,6 +842,10 @@ export function reportMarkdown(report: Report): string {
       const r = step.players[key];
       lines.push(`| ${key} | ${CONGESTION.map((c) => (c[0] === 'freshAfterMs' && r.stillStale ? `never (${cell(r.freshAfterMs)}+)` : c[0] === 'ageAtStartMs' && (r.ageAtStartMs ?? 0) > INHERITED_AGE_MS ? `${cell(r.ageAtStartMs)} (inherited)` : cell(r[c[0]]))).join(' | ')} |`);
     }
+    if (PLAYERS.some((key) => step.players[key].shotsFired || step.players[key].lasersFired)) {
+      lines.push('', 'Combat:', '', `| player | ${COMBAT.map((c) => c[1]).join(' | ')} |`, `|---|${COMBAT.map(() => '---:').join('|')}|`);
+      for (const key of PLAYERS) lines.push(`| ${key} | ${COMBAT.map((c) => cell(step.players[key][c[0]])).join(' | ')} |`);
+    }
     const events = PLAYERS.flatMap((key) => step.players[key].events.map((e) => `- ${key} ${e}`));
     if (events.length) lines.push('', ...events);
   }
@@ -755,6 +861,10 @@ export function compareMarkdown(before: Report, after: Report): string {
     lines.push('', `## ${step.title}${step.host.disturbed || other.host.disturbed ? ' (DISTURBED host: compare with care)' : ''}`, '', `| player | ${COLUMNS.map((c) => c[1]).join(' | ')} |`, `|---|${COLUMNS.map(() => '---:').join('|')}|`);
     for (const key of PLAYERS) {
       lines.push(`| ${key} | ${COLUMNS.map((c) => `${cell(step.players[key][c[0]])} → ${cell(other.players[key][c[0]])}`).join(' | ')} |`);
+    }
+    if (PLAYERS.some((key) => step.players[key].shotsFired || other.players[key].shotsFired)) {
+      lines.push('', `| player | ${COMBAT.map((c) => c[1]).join(' | ')} |`, `|---|${COMBAT.map(() => '---:').join('|')}|`);
+      for (const key of PLAYERS) lines.push(`| ${key} | ${COMBAT.map((c) => `${cell(step.players[key][c[0]])} → ${cell(other.players[key][c[0]])}`).join(' | ')} |`);
     }
   }
   return `${lines.join('\n')}\n`;

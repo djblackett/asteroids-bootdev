@@ -22,6 +22,42 @@ describe('recorder', () => {
     expect(compareMarkdown(report, report)).toMatch(/100 → 100/);
   });
 
+  it("counts each player's shots and hits by the server, against the hits their own page drew", () => {
+    let now = 0;
+    const r = new Recorder(() => now);
+    r.begin('duel', 'clean', 0);
+    r.addCombat('p1', { shots: 10 });
+    r.addCombat('p1', { shotHits: 3, lasers: 2, laserHits: 1 });
+    r.addCombat('p2', { taken: 4 });
+    // A page's own count is kept even from a sample its pause leaves out, as the server's is.
+    r.addSample('p1', { ...emptySample(), ownShots: 10, seenHits: 4, seenHitIds: ['1:5', '1:6', '1:7', '1:8'], controlGapMs: [400] });
+    // Shot by shot: two of the four seen hits counted, one counted hit never seen.
+    for (const id of ['1:5', '1:6', '1:9']) r.addHitShot('p1', id);
+    now = 1000;
+    const report = r.report('t', {}, 'now');
+    expect(report.steps[0]!.players.p1).toMatchObject({ shotsFired: 10, shotHits: 3, seenShotHits: 4, seenAgreementPct: 75, seenMissedPct: 50, hitUnseenPct: 33, lasersFired: 2, laserHits: 1, hitsTaken: 0 });
+    expect(report.steps[0]!.players.p2).toMatchObject({ hitsTaken: 4, seenAgreementPct: null, seenMissedPct: null, hitUnseenPct: null });
+    expect(reportMarkdown(report)).toMatch(/Combat:[\s\S]*\| p1 \| 10 \| 3 \| 4 \| 75 \| 50 \| 33 \| 2 \| 1 \| 0 \|/);
+    // A tour that does not fight shows no combat table.
+    const quiet = new Recorder(() => 0);
+    quiet.begin('calm', 'clean', 0);
+    expect(reportMarkdown(quiet.report('t', {}, 'now'))).not.toMatch(/Combat:/);
+  });
+
+  it('matches a seen hit with a server hit from the step before or after (a shot hits near a step boundary)', () => {
+    let now = 0;
+    const r = new Recorder(() => now);
+    r.begin('one', 'clean', 0);
+    r.addHitShot('p1', '1:5');
+    now = 1000;
+    r.begin('two', 'clean', 0);
+    r.addSample('p1', { ...emptySample(), seenHits: 1, seenHitIds: ['1:5'] });
+    now = 2000;
+    const steps = r.report('t', {}, 'now').steps;
+    expect(steps[0]!.players.p1).toMatchObject({ hitUnseenPct: 0 });
+    expect(steps[1]!.players.p1).toMatchObject({ seenMissedPct: 0 });
+  });
+
   it('flags a step in which the machine stalled', () => {
     let now = 0;
     const r = new Recorder(() => now);

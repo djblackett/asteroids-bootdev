@@ -1,0 +1,21 @@
+{
+  "name": "combat-fairness",
+  "title": "Combat fairness: hitting what you see",
+  "description": "Versus duels in an empty arena, every page flown by the duellist. Each connection is played twice, without and with lag compensation, so the server's verdicts can be set against what each shooter's screen showed (docs/multiplayer-combat.md).",
+  "requires": "packet",
+  "mode": "versus",
+  "arena": "empty",
+  "bot": "duellist",
+  "seed": 707,
+  "settleSeconds": 4,
+  "steps": [
+    { "title": "Broadband, no compensation", "seconds": 45, "set": ["compensate none", "net all packet latency=20 jitter=3"] },
+    { "title": "Broadband, compensated", "seconds": 45, "set": ["compensate rewind:250", "net all packet latency=20 jitter=3"] },
+    { "title": "Busy Wi-Fi, no compensation", "seconds": 45, "set": ["compensate none", "net all packet latency=12 jitter=15 loss=1 burst=3"] },
+    { "title": "Busy Wi-Fi, compensated", "seconds": 45, "set": ["compensate rewind:250", "net all packet latency=12 jitter=15 loss=1 burst=3"] },
+    { "title": "P1 far, no compensation", "seconds": 45, "set": ["compensate none", "net all packet latency=20 jitter=3", "net p1 packet latency=70 jitter=8"] },
+    { "title": "P1 far, compensated", "seconds": 45, "set": ["compensate rewind:250", "net all packet latency=20 jitter=3", "net p1 packet latency=70 jitter=8"] },
+    { "title": "P1 distant, no compensation", "seconds": 45, "set": ["compensate none", "net all packet latency=20 jitter=3", "net p1 packet latency=130 jitter=15"] },
+    { "title": "P1 distant, compensated", "seconds": 45, "set": ["compensate rewind:250", "net all packet latency=20 jitter=3", "net p1 packet latency=130 jitter=15"] }
+  ]
+}

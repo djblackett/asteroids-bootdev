@@ -43,7 +43,7 @@ import {
   type DeathEffect,
 } from './asteroid';
 import { DEFAULT_GAME_CONFIG, resolveGameConfig, type GameConfig } from './gameConfig';
-import { laserHits, updateLaser, type LaserBeam } from './laser';
+import { distanceToBeam, laserHits, updateLaser, type LaserBeam } from './laser';
 import { circlesOverlap, rotateVec, type Circle, type Vec2 } from './math';
 import { emitBurst, ParticleSystem } from './particles';
 import {
@@ -194,7 +194,26 @@ export interface GameSimOptions {
   shipKillPoints?: number;
   /** False: Revive pickups never drop (online versus, where there are no teammates). Default true. */
   revives?: boolean;
+  /** Ship-versus-ship lag compensation (online versus). Default none. See `ShipRewind`. */
+  lagCompensation?: ShipRewind | null;
 }
+
+/**
+ * Lag compensation for shots and beams against ships (online versus; docs/multiplayer-combat.md). A shooter's screen draws other ships
+ * in the past, so the server tests its shots and beams against where those ships were that long ago (`viewLags`, set by the server
+ * each tick from what the shooter's client reported), up to `capTicks`. Only ship targets: asteroids, UFOs and pickups are always
+ * judged where they are now. Never across a respawn: a ship that respawned since is judged where it is now.
+ */
+export interface ShipRewind {
+  capTicks: number;
+  /** Shots: off, for their whole flight, or fading linearly to none over `fadeTicks` of flight. */
+  shots: 'off' | 'flight' | 'fade';
+  fadeTicks: number;
+  lasers: boolean;
+}
+
+/** Ship positions kept for rewinding, beyond the cap (a margin for interpolating between ticks). */
+const HISTORY_MARGIN = 2;
 
 /**
  * The whole game rules, with no rendering or Phaser dependency. A scene feeds it input and a frame
@@ -265,6 +284,16 @@ export class GameSim {
   private readonly spawnPoint: ((player: PlayerState, sim: GameSim) => Vec2) | null;
   private readonly shipKillPoints: number;
   private readonly revives: boolean;
+  /** See `ShipRewind`; the server may change it between steps. */
+  lagCompensation: ShipRewind | null;
+  /**
+   * Per ship (in `players` order), the ticks between what its player's screen showed and this step, for the command being played
+   * now (the server sets it before each step; a catch-up command, sampled a tick earlier, is one more). Used only with compensation.
+   */
+  viewLags: number[] = [];
+  /** Ship positions at the end of recent steps, newest last, and a count of each ship's respawns, so a rewind never crosses one. */
+  private shipHistory: Array<Map<number, { x: number; y: number; life: number }>> = [];
+  private readonly lives = new Map<number, number>();
 
   constructor(options: GameSimOptions = {}) {
     this.rng = options.rng ?? defaultRng;
@@ -274,6 +303,7 @@ export class GameSim {
     this.spawnPoint = options.spawnPoint ?? null;
     this.shipKillPoints = options.shipKillPoints ?? 0;
     this.revives = options.revives ?? true;
+    this.lagCompensation = options.lagCompensation ?? null;
 
     const shared = this.config.livesMode === 'shared';
     const lives = shared ? SHARED_LIVES_POOL : undefined;
@@ -332,6 +362,7 @@ export class GameSim {
     const player = createPlayer(0, 0, number);
     const spawn = this.spawnFor(player);
     respawnPlayer(player, spawn.x, spawn.y);
+    this.newLife(player);
     this.players.push(player);
     this.sparkTimers.push(0);
     return player;
@@ -395,13 +426,14 @@ export class GameSim {
   }
 
   /**
-   * `step` for any number of ships: `inputs[i]` drives `players[i]` (missing entries are no input). `earlier[i]`, when given, is
+   * `step` for any number of ships: `inputs[i]` drives `players[i]` (missing entries are no input; `null` is no command at all, an
+   * online ship waiting for a late one, which is no input that does not count as one of its commands). `earlier[i]`, when given, is
    * one more command for that ship, applied just before `inputs[i]` in the same step: an online server catching up on commands
    * that arrived late (see `Room`). The ship moves exactly as it would have over two ticks; everything else steps once, and that
    * includes the ship's own timers (cooldowns, boost, power-ups, respawn protection): those follow the world's clock, so a ship
    * cannot gain time on them by arriving late.
    */
-  stepAll(frameDt: number, inputs: readonly PlayerInput[], earlier?: ReadonlyArray<PlayerInput | null | undefined>): SimEvent[] {
+  stepAll(frameDt: number, inputs: ReadonlyArray<PlayerInput | null>, earlier?: ReadonlyArray<PlayerInput | null | undefined>): SimEvent[] {
     this.events = [];
     const dt = Math.min(Math.max(frameDt, 0), MAX_FRAME_DT);
     if (dt === 0) return this.events;
@@ -424,7 +456,7 @@ export class GameSim {
     this.updateVolatileFlashes(dt);
   }
 
-  private substep(dt: number, inputs: readonly PlayerInput[], earlier?: ReadonlyArray<PlayerInput | null | undefined>): void {
+  private substep(dt: number, inputs: ReadonlyArray<PlayerInput | null>, earlier?: ReadonlyArray<PlayerInput | null | undefined>): void {
     this.updateTimers(dt);
     this.updateDifficulty();
     if (earlier) this.updatePlayers(dt, this.players.map((_, i) => earlier[i]), true);
@@ -432,6 +464,7 @@ export class GameSim {
     this.updateEntities(dt);
     this.scrollStarfield(dt);
     this.processCollisions(dt);
+    if (this.lagCompensation) this.recordShips();
     this.particles.update(dt);
     this.shots = this.shots.filter((s) => s.alive);
     this.ufoShots = this.ufoShots.filter((s) => s.alive);
@@ -488,9 +521,21 @@ export class GameSim {
         return;
       }
       player.canShoot = this.startCooldown <= 0;
-      const result = updatePlayer(player, input, dt, !only);
+      const result = updatePlayer(player, input, dt, !only, inputs[index] !== null);
       const number = player.playerNumber;
 
+      const rewind = this.lagCompensation;
+      if (rewind) {
+        // A catch-up command was sampled a tick before the command it shares this step with: its screen was a tick older.
+        const lag = Math.min(rewind.capTicks, Math.max(0, (this.viewLags[index] ?? 0) + (only ? 1 : 0)));
+        if (lag > 0 && rewind.shots !== 'off') {
+          for (const shot of result.shots) {
+            shot.rewind = lag;
+            if (rewind.shots === 'fade') shot.rewindFade = lag / Math.max(1, rewind.fadeTicks);
+          }
+        }
+        if (lag > 0 && rewind.lasers && result.laser) result.laser.rewind = lag;
+      }
       if (result.shots.length > 0) {
         this.shots.push(...result.shots);
         this.events.push({ type: 'shot_fired', player: number });
@@ -641,6 +686,7 @@ export class GameSim {
     if (player.lives > 0) {
       const spawn = this.spawnFor(player);
       respawnPlayer(player, spawn.x, spawn.y);
+      this.newLife(player);
       return true;
     }
 
@@ -843,6 +889,7 @@ export class GameSim {
     downed.lives = REVIVE_LIVES;
     const spawn = this.spawnFor(downed);
     respawnPlayer(downed, spawn.x, spawn.y);
+    this.newLife(downed);
     this.pickupFlashes.push({ position: { ...spawn }, type: 'revive', age: 0 });
     this.events.push({ type: 'player_revived', player: downed.playerNumber, by: collector.playerNumber });
   }
@@ -856,19 +903,64 @@ export class GameSim {
     for (const shot of this.shots) {
       if (!shot.alive) continue;
       for (const player of this.players) {
-        if (player.playerNumber === shot.owner || player.lives <= 0 || !circlesOverlap(player, shot)) continue;
+        if (player.playerNumber === shot.owner || player.lives <= 0) continue;
+        const at = shot.rewind ? this.shipAt(player, shot.rewind) : player.position;
+        if (!circlesOverlap({ position: at, radius: player.radius }, shot)) continue;
         shot.alive = false;
         if (this.hurt(player, 'friendly_shot', this.playerByNumber(shot.owner)) === 'game_over') return false;
         break;
       }
+      // A fading rewind falls once a step, after the step's test, so a shot's first test is at its full rewind.
+      if (shot.rewind && shot.rewindFade) shot.rewind = Math.max(0, shot.rewind - shot.rewindFade);
     }
     for (const laser of this.lasers) {
       for (const player of this.players) {
         if (player.playerNumber === laser.owner || player.lives <= 0) continue;
-        if (laserHits(laser, player) && this.hurt(player, 'friendly_laser', this.playerByNumber(laser.owner)) === 'game_over') return false;
+        const hit = laser.rewind ? this.laserHitsAt(laser, player, this.shipAt(player, laser.rewind)) : laserHits(laser, player);
+        if (hit && this.hurt(player, 'friendly_laser', this.playerByNumber(laser.owner)) === 'game_over') return false;
       }
     }
     return true;
+  }
+
+  /** `laserHits`, with the ship taken to be at `at`. */
+  private laserHitsAt(laser: LaserBeam, player: PlayerState, at: Vec2): boolean {
+    if (laser.hit.has(player)) return false;
+    if (distanceToBeam(laser, at) > player.radius) return false;
+    laser.hit.add(player);
+    return true;
+  }
+
+  /** Where `player` was `ticks` steps ago (fractional ticks interpolate). Where it is now if it respawned since, or for 0. */
+  private shipAt(player: PlayerState, ticks: number): Vec2 {
+    const n = player.playerNumber;
+    const life = this.lives.get(n) ?? 0;
+    const at = (age: number): { x: number; y: number } | null => {
+      if (age <= 0) return player.position;
+      const entry = this.shipHistory[this.shipHistory.length - age]?.get(n);
+      return entry && entry.life === life ? entry : null;
+    };
+    const lo = Math.floor(ticks);
+    const a = at(lo);
+    const b = at(Math.ceil(ticks));
+    if (!a || !b) return player.position;
+    // Every step in between must be of the same life too.
+    for (let age = 1; age < lo; age++) if (!at(age)) return player.position;
+    const f = ticks - lo;
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+  }
+
+  private recordShips(): void {
+    const keep = (this.lagCompensation?.capTicks ?? 0) + HISTORY_MARGIN;
+    const now = new Map<number, { x: number; y: number; life: number }>();
+    for (const p of this.players) now.set(p.playerNumber, { x: p.position.x, y: p.position.y, life: this.lives.get(p.playerNumber) ?? 0 });
+    this.shipHistory.push(now);
+    if (this.shipHistory.length > keep) this.shipHistory.splice(0, this.shipHistory.length - keep);
+  }
+
+  /** A ship was put somewhere new (a respawn, a revive): no rewind reaches back past this. */
+  private newLife(player: PlayerState): void {
+    this.lives.set(player.playerNumber, (this.lives.get(player.playerNumber) ?? 0) + 1);
   }
 
   /**

@@ -16,6 +16,7 @@ import type { PlayerKey } from '../shared/conditions';
 import type { OverlayKind } from '../shared/commands';
 import { PLAYER_NAMES, type ToPage } from '../shared/messages';
 import { botViewOf, createBot, type BotView } from './bot';
+import { duellist } from './duellist';
 import { labLink } from './link';
 import { Overlay, type Truth } from './overlay';
 import { Probe, type ServerClockMark } from './probe';
@@ -72,6 +73,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const bot = createBot(seed * 7919 + Number(player.slice(1)));
+/** A tour with `"bot": "duellist"` flies the pages as duellists instead (docs/multiplayer-combat.md). */
+const duel = params.get('bot') === 'duellist' ? duellist(seed * 7919 + Number(player.slice(1))) : null;
 const overlay = new Overlay();
 
 const send = labLink({ t: 'hello', role: 'client', player, renderer: gpuName(), browser: navigator.userAgent }, (m: ToPage) => {
@@ -124,6 +127,7 @@ game.events.on(Phaser.Core.Events.PRE_STEP, () => {
     const fromControls = s.readInput.bind(s);
     s.readInput = () => {
       if (!autopilot) return fromControls();
+      if (duel) return duel({ frame: probe?.frame ?? null, now: performance.now() });
       const view = botView();
       return view ? bot(view, FIXED_DT) : NO_INPUT;
     };

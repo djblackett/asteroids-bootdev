@@ -4,6 +4,7 @@
 import { PREDICTION_STRATEGY_NAMES, isPredictionStrategy, type PredictionStrategyName } from '../../src/net/client/prediction';
 import { INTERPOLATION_STRATEGY_NAMES, isInterpolationStrategy, type InterpolationStrategyName } from '../../src/net/client/interpolation';
 import { INPUT_POLICIES, type InputPolicy } from '../../src/net/protocol';
+import { parseCompensation } from '../../src/net/server/compensation';
 import { PLAYERS, type Direction, type Layer, type Link, type PlayerKey } from './conditions';
 
 export const VIEWS = ['split', 'server', ...PLAYERS] as const;
@@ -23,6 +24,7 @@ export type Command =
   | { type: 'bot'; targets: PlayerKey[]; on: boolean }
   | { type: 'predict'; targets: PlayerKey[]; strategy: PredictionStrategyName }
   | { type: 'inputs'; policy: InputPolicy }
+  | { type: 'compensate'; name: string }
   | { type: 'interp'; targets: PlayerKey[]; strategy: InterpolationStrategyName }
   | { type: 'tour'; action: 'list' | 'stop' }
   | { type: 'tour'; action: 'run'; name: string }
@@ -48,6 +50,7 @@ export const HELP = `Targets: all, p1..p4, or a list like p1,p3
   bot <target> on|off           off: fly that client yourself (click its view first)
   predict <target> ${PREDICTION_STRATEGY_NAMES.join('|')}   how that client predicts its own ship
   inputs ${INPUT_POLICIES.join('|')}          how the server treats late commands (every room)
+  compensate none|rewind:<ms>|laser:<ms>|fade:<ms>:<ms>   ship-versus-ship lag compensation (every room; docs/multiplayer-combat.md)
   interp <target> ${INTERPOLATION_STRATEGY_NAMES.join('|')}   how that client draws everything but its own ship
   tour list | tour run <name> | tour stop
   mark <text>                   note something in the log and report (e.g. an external netem change)
@@ -154,6 +157,15 @@ function parseWords(words: string[]): Command {
     case 'inputs':
       if (!(INPUT_POLICIES as readonly string[]).includes(rest[0] ?? '')) fail(`inputs ${INPUT_POLICIES.join('|')}`);
       return { type: 'inputs', policy: rest[0] as InputPolicy };
+    case 'compensate': {
+      const name = rest[0] ?? '';
+      try {
+        parseCompensation(name);
+      } catch (e) {
+        fail(e instanceof Error ? e.message : String(e));
+      }
+      return { type: 'compensate', name };
+    }
     case 'tour':
       if (rest[0] === 'run') return { type: 'tour', action: 'run', name: rest[1] ?? fail('which tour?') };
       if (rest[0] === 'stop' || rest[0] === 'list' || rest[0] === undefined) return { type: 'tour', action: rest[0] ?? 'list' };

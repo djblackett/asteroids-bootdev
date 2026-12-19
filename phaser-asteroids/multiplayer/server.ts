@@ -8,7 +8,9 @@
  * Environment: MP_PORT, MP_HOST (default 0.0.0.0), MP_ALLOWED_ORIGINS (comma-separated; empty = any origin), MP_MAX_PER_IP (16),
  * MP_STATIC (a directory of static files to serve, e.g. the `dist` build), MP_GRACE_SECONDS (how long a dropped player keeps their
  * seat, 15), MP_RESULTS_SECONDS (the results screen between rounds, 8), MP_LOG=0 to silence the log, MP_DEFLATE=0 to send
- * uncompressed, MP_OUTBOUND=legacy to send every snapshot the moment it exists (docs/multiplayer-congestion.md).
+ * uncompressed, MP_OUTBOUND=legacy to send every snapshot the moment it exists (docs/multiplayer-congestion.md), MP_LAG_COMP to choose
+ * versus lag compensation (`none`, `rewind:<ms>`, ...; default `rewind:250`, DEFAULT_LAG_COMPENSATION in compensation.ts;
+ * docs/multiplayer-combat.md).
  */
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -16,6 +18,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { MAX_MESSAGE_BYTES, SERVER_TICK_RATE } from '../src/net/protocol';
+import { parseCompensation } from '../src/net/server/compensation';
 import { CLOSE_POLICY, CLOSE_TOO_BIG, GameServer, type ServerOptions } from '../src/net/server/gameServer';
 import { DEFLATE } from './deflate';
 
@@ -225,6 +228,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     deflate: env.MP_DEFLATE !== '0',
     server: {
       ...(env.MP_OUTBOUND === 'legacy' || env.MP_OUTBOUND === 'fresh' ? { outbound: env.MP_OUTBOUND } : {}),
+      ...(env.MP_LAG_COMP ? { lagCompensation: parseCompensation(env.MP_LAG_COMP) } : {}),
       timing: {
         ...(env.MP_GRACE_SECONDS ? { disconnectGraceTicks: Math.round(Number(env.MP_GRACE_SECONDS) * SERVER_TICK_RATE) } : {}),
         ...(env.MP_RESULTS_SECONDS ? { resultsTicks: Math.round(Number(env.MP_RESULTS_SECONDS) * SERVER_TICK_RATE) } : {}),

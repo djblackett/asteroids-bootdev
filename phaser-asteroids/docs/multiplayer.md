@@ -30,6 +30,7 @@ Open the game in several tabs or browsers. **ONLINE** → enter a name → **CRE
 | Logging | `MP_LOG=0` silences it | on |
 | Snapshot sending ([multiplayer-congestion.md](multiplayer-congestion.md)) | `MP_OUTBOUND=legacy` writes every snapshot at once, as before | `fresh` |
 | WebSocket compression | `MP_DEFLATE=0` turns it off | on |
+| Versus lag compensation ([multiplayer-combat.md](multiplayer-combat.md)) | `MP_LAG_COMP=none`, or `rewind:<ms>`, `laser:<ms>`, `fade:<ms>:<ms>` | `rewind:250` |
 
 For a LAN game: `npm run build`, then `MP_STATIC=dist npm run mp:server`, and open `http://<this machine's IP>:8790/` on each device.
 
@@ -121,6 +122,10 @@ browser (OnlineScene)                                server (multiplayer/server.
   1 s) and then held, and the correction is faded out when snapshots return. Sounds, haptics and kill-feed lines from server
   events are released at that same delayed time, so they match what you see. Details, the original fixed-delay strategy (kept as
   `?interpolation=fixed`) and measurements: [multiplayer-interpolation.md](multiplayer-interpolation.md).
+- **Versus combat**: each input batch says which tick the player's screen was showing. Shots and beams are tested against other
+  ships where they were at that tick, up to 250 ms back (never across a respawn; asteroids, UFOs and pickups always where they
+  are now), so a shot that hits a ship on the shooter's screen hits on the server. Without it, nine in ten seen hits missed even
+  on a LAN. Details, measurements and the cost to the target: [multiplayer-combat.md](multiplayer-combat.md).
 - **Stalls**: a link that goes silent without closing delivers everything it held when it returns. See the rate limit under
   [Security](#security).
 - **Drops**: a dropped player's seat and ship stay for the grace period (shown as AWAY). The client reconnects by itself with its
@@ -153,7 +158,7 @@ JSON over WebSocket, one message per frame, at most 4096 bytes. Client → serve
 | `create` | `mode` (`coop` / `versus`), `public` | |
 | `join` | `code` | 4 letters, no I or O |
 | `leave`, `start`, `mode` | | `start` / `mode`: host only |
-| `in` | `s` (seq of first command), `c` (up to 8 input tuples), `a?` | `a`: the newest snapshot tick the client has (when the welcome said `acks`) |
+| `in` | `s` (seq of first command), `c` (up to 8 input tuples), `a?`, `v?` | `a`: the newest snapshot tick the client has (when the welcome said `acks`); `v`: the render tick its screen showed when it sampled the first command (to 0.1 tick), for lag compensation |
 | `ack` | `a` | the same acknowledgement on its own, about every 30 ms, while the client sends no inputs (watching, between rounds) |
 | `ping` | `c` (client clock) | |
 

@@ -2,11 +2,11 @@
  * Watches a live `OnlineGame` from outside, by wrapping methods on that one instance, and measures what the player would see. The
  * game code is not changed and does not know it is being watched.
  */
-import { BOOST_SPEED_MULTIPLIER, PLAYER_SPEED, SCREEN_HEIGHT, SCREEN_WIDTH } from '../../src/core/constants';
+import { BOOST_SPEED_MULTIPLIER, PLAYER_RADIUS, PLAYER_SPEED, SCREEN_HEIGHT, SCREEN_WIDTH, SHOT_RADIUS } from '../../src/core/constants';
 import type { RemoteRenderInfo } from '../../src/net/client/interpolation';
 import type { OnlineFrame, OnlineGame } from '../../src/net/client/onlineGame';
 import type { Bracket } from '../../src/net/client/timeline';
-import { SERVER_TICK_RATE } from '../../src/net/protocol';
+import { SERVER_TICK_RATE, SHIP_RESPAWNING } from '../../src/net/protocol';
 import { FIXED_DT } from '../../src/replay/constants';
 import { JumpDetector, emptySample, type ClientSample, type Drawn } from '../shared/measure';
 import type { ToPage } from '../shared/messages';
@@ -163,6 +163,45 @@ export class Probe {
       list.push(jump.excess);
     }
     if (info) this.measureRemote(info);
+    this.measureCombat(frame, newest);
+  }
+
+  /** Own projectiles by snapshot id (this round), and those this page has drawn touching another ship. */
+  private readonly ownShotIds = new Set<number>();
+  private readonly seenHitIds = new Set<number>();
+  private combatRound = -1;
+
+  /**
+   * Combat (docs/multiplayer-combat.md): which of this player's projectiles the screen drew touching another ship. The frame draws
+   * its own shots last, in the newest snapshot's order (onlineGame.ts frame), which gives each drawn one its id.
+   */
+  private measureCombat(frame: OnlineFrame, newest: NonNullable<OnlineGame['buffer']['newest']>): void {
+    if (frame.myShip === null) return;
+    if (frame.round !== this.combatRound) {
+      this.combatRound = frame.round;
+      this.ownShotIds.clear();
+      this.seenHitIds.clear();
+    }
+    const own = newest.shots.filter((s) => s.owner === frame.myShip);
+    const drawn = frame.world.shots.slice(frame.world.shots.length - own.length);
+    if (own.length === 0 || drawn.some((d) => d.owner !== frame.myShip)) return;
+    const targets = frame.ships.filter((s) => s.playerNumber !== frame.myShip && s.lives > 0 && (s.flags & SHIP_RESPAWNING) === 0);
+    own.forEach((shot, i) => {
+      const at = (drawn[i] as { position: { x: number; y: number } }).position;
+      if (!this.ownShotIds.has(shot.id)) {
+        this.ownShotIds.add(shot.id);
+        this.sample.ownShots = (this.sample.ownShots ?? 0) + 1;
+      }
+      if (this.seenHitIds.has(shot.id)) return;
+      if (targets.some((t) => Math.hypot(t.drawX - at.x, t.drawY - at.y) <= PLAYER_RADIUS + SHOT_RADIUS)) {
+        this.seenHitIds.add(shot.id);
+        this.sample.seenHits = (this.sample.seenHits ?? 0) + 1;
+        (this.sample.seenHitIds ??= []).push(`${frame.round}:${shot.id}`);
+      }
+    });
+    // Ids are never reused within a round; the sets only need what is still flying.
+    if (this.ownShotIds.size > 2000) this.ownShotIds.clear();
+    if (this.seenHitIds.size > 2000) this.seenHitIds.clear();
   }
 
   /** The server's truth for one tick, sent over the lab's own (unimpaired) channel. */

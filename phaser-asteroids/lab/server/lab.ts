@@ -2,10 +2,12 @@
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import type { RunningHost } from '../../multiplayer/server';
 import { PLAYER_LIVES } from '../../src/core/constants';
+import type { GameSim, SimEvent } from '../../src/core/game';
 import { DEFAULT_PREDICTION, type PredictionStrategyName } from '../../src/net/client/prediction';
 import { DEFAULT_INTERPOLATION, type InterpolationStrategyName } from '../../src/net/client/interpolation';
 import { DEFAULT_INPUT_POLICY, type InputPolicy } from '../../src/net/protocol';
 import type { Session } from '../../src/net/server/gameServer';
+import { compensationName, DEFAULT_LAG_COMPENSATION, parseCompensation } from '../../src/net/server/compensation';
 import type { OutboundStats } from '../../src/net/server/outbound';
 import type { Member, Room } from '../../src/net/server/room';
 import type { SnapshotEncoder } from '../../src/net/snapshotCodec';
@@ -33,6 +35,8 @@ export interface LabOptions {
   writeReport(recorder: Recorder, name: string): string;
   /** Top ships up before their last life goes, so all four stay in the air. Off: the ordinary rules. */
   keepFlying?: boolean;
+  /** `empty`: asteroids, UFOs and pickups are cleared every tick (a duel; docs/multiplayer-combat.md). */
+  arena?: 'empty';
   clock?: Clock;
 }
 
@@ -61,6 +65,7 @@ export class Lab {
   prediction: Record<PlayerKey, PredictionStrategyName> = { p1: DEFAULT_PREDICTION, p2: DEFAULT_PREDICTION, p3: DEFAULT_PREDICTION, p4: DEFAULT_PREDICTION };
   interpolation: Record<PlayerKey, InterpolationStrategyName> = { p1: DEFAULT_INTERPOLATION, p2: DEFAULT_INTERPOLATION, p3: DEFAULT_INTERPOLATION, p4: DEFAULT_INTERPOLATION };
   inputPolicy: InputPolicy;
+  compensation = 'none';
   readonly recorder: Recorder;
   private readonly runner: TourRunner;
   private readonly clock: Clock;
@@ -95,6 +100,8 @@ export class Lab {
       this.clock,
     );
     this.inputPolicy = options.host.game.options.inputPolicy ?? DEFAULT_INPUT_POLICY;
+    const configured = options.host.game.options.lagCompensation;
+    this.compensation = compensationName(configured === undefined ? DEFAULT_LAG_COMPENSATION : configured);
     this.recorder.begin('Interactive', summaryText(options.network.conditions), 2);
     this.loop.enable();
   }
@@ -158,6 +165,9 @@ export class Lab {
       case 'inputs':
         this.setInputPolicy(command.policy);
         return `server input policy: ${command.policy}`;
+      case 'compensate':
+        this.setCompensation(command.name);
+        return `server lag compensation: ${command.name}`;
       case 'tour': {
         if (command.action !== 'run') {
           if (command.action === 'list') return [...tours.values()].map((t) => `  ${t.name.padEnd(10)} ${t.title}`).join('\n');
@@ -198,6 +208,16 @@ export class Lab {
     this.options.host.game.options.inputPolicy = policy;
     for (const room of this.options.host.game.rooms.values()) room.setInputPolicy(policy);
     for (const p of PLAYERS) this.recorder.addEvent(p, `server input policy: ${policy}`);
+    this.publishState();
+  }
+
+  /** Every room now, and every room created from now on. Shots already in flight keep what they had. */
+  setCompensation(name: string): void {
+    const value = parseCompensation(name);
+    this.compensation = compensationName(value);
+    this.options.host.game.options.lagCompensation = value;
+    for (const room of this.options.host.game.rooms.values()) room.lagCompensation = value;
+    for (const p of PLAYERS) this.recorder.addEvent(p, `server lag compensation: ${this.compensation}`);
     this.publishState();
   }
 
@@ -288,6 +308,7 @@ export class Lab {
       bots: this.bots,
       prediction: this.prediction,
       inputPolicy: this.inputPolicy,
+      compensation: this.compensation,
       interpolation: this.interpolation,
       tour: tour
         ? { name: tour.name, title: tour.title, step: this.runner.index + 1, steps: tour.steps.length, stepTitle: this.currentStep()?.title ?? '', secondsLeft: Math.ceil(this.runner.secondsLeft) }
@@ -368,6 +389,15 @@ export class Lab {
 
     const sim = room?.sim;
     if (!room || !sim) return;
+    if (this.options.arena === 'empty') {
+      sim.asteroids.length = 0;
+      sim.ufos.length = 0;
+      sim.ufoShots.length = 0;
+      sim.powerups.length = 0;
+      sim.spawner.spawnTimer = -1e9;
+      sim.ufoSpawner.enabled = false;
+    }
+    this.tallyCombat(room, sim);
     // A dead ship watches until the round ends, and a spectator exercises nothing.
     if (this.options.keepFlying !== false && room.phase === 'playing') {
       for (const p of sim.players) if (p.lives === 1) p.lives = PLAYER_LIVES;
@@ -388,6 +418,68 @@ export class Lab {
       this.options.send('server-view', { t: 'world', round: room.round, tick: room.tickCount, world: encoder.encodeWorld(sim, (n) => colorOf.get(n) ?? 0, []) });
     }
   }
+
+  /**
+   * Shots and beams fired, and the ship hits they made, per player, from the simulation's own events (the room hands its events to
+   * snapshots and forgets them, so the lab takes them from each step). A projectile hit is matched to the shot that made it (the
+   * hitter's shot that died in that step nearest the victim) and named by its snapshot id, so the recorder can set the server's
+   * hits against the ones each shooter's page drew, shot by shot.
+   */
+  private tallyCombat(room: Room, sim: GameSim): void {
+    if (!this.tapped.has(sim)) {
+      this.tapped.add(sim);
+      const step = sim.stepAll.bind(sim);
+      sim.stepAll = (...a: Parameters<GameSim['stepAll']>) => {
+        const flying = sim.shots.filter((s) => s.alive);
+        const events = step(...a);
+        for (const e of events) {
+          if (e.type !== 'player_hit' || e.source !== 'friendly_shot' || e.by === undefined) continue;
+          const victim = sim.playerByNumber(e.player ?? -1);
+          let best: (typeof flying)[number] | null = null;
+          let bestD = Infinity;
+          for (const shot of flying) {
+            if (shot.owner !== e.by || shot.alive) continue;
+            const d = victim ? Math.hypot(shot.position.x - victim.position.x, shot.position.y - victim.position.y) : 0;
+            if (d < bestD) {
+              bestD = d;
+              best = shot;
+            }
+          }
+          // The encoder of the round being played (lab-only reach, as for the truth).
+          const encoder = (room as unknown as { encoder: SnapshotEncoder }).encoder;
+          if (best) this.hitShots.push({ by: e.by, id: `${room.round}:${encoder.idOf(best)}` });
+        }
+        this.stepEvents.push(...events);
+        return events;
+      };
+    }
+    const events = this.stepEvents.splice(0);
+    const hits = this.hitShots.splice(0);
+    if (room.phase !== 'playing' || events.length === 0) return;
+    const keyOf = (ship: number | undefined): PlayerKey | null => {
+      const member = room.members.find((m) => m.ship === ship);
+      return PLAYERS.find((p) => member && PLAYER_NAMES[p] === member.name) ?? null;
+    };
+    for (const e of events) {
+      if (e.type === 'shot_fired' || e.type === 'laser_fired') {
+        const key = keyOf(e.player);
+        if (key) this.recorder.addCombat(key, e.type === 'shot_fired' ? { shots: 1 } : { lasers: 1 });
+      } else if (e.type === 'player_hit' && (e.source === 'friendly_shot' || e.source === 'friendly_laser')) {
+        const by = keyOf(e.by);
+        const victim = keyOf(e.player);
+        if (by) this.recorder.addCombat(by, e.source === 'friendly_shot' ? { shotHits: 1 } : { laserHits: 1 });
+        if (victim) this.recorder.addCombat(victim, { taken: 1 });
+      }
+    }
+    for (const hit of hits) {
+      const by = keyOf(hit.by);
+      if (by) this.recorder.addHitShot(by, hit.id);
+    }
+  }
+
+  private readonly hitShots: Array<{ by: number; id: string }> = [];
+  private readonly tapped = new WeakSet<GameSim>();
+  private readonly stepEvents: SimEvent[] = [];
 
   private watchSeat(player: PlayerKey, seats: SeatView[]): void {
     for (const event of this.seats[player].observe(seats)) {

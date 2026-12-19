@@ -10,11 +10,13 @@ describe('scenario files', () => {
     const { tours, presets } = loadScenarios(root);
     const layered = (name: string): string[] => ['message', 'packet', 'stream'].map((v) => `${name}-${v}`);
     expect([...tours.keys()].sort()).toEqual(
-      ['combat', ...layered('censor-check'), 'degraded', 'floor', 'interpolation', 'normal', 'packet-smoke', 'prediction', 'recovery', ...layered('release-ladder'), ...layered('release-profiles'), ...layered('release-recovery'), ...layered('release-stress'), 'stalls', 'unstable'].sort(),
+      ['combat', 'combat-fairness', ...layered('censor-check'), 'degraded', 'floor', 'interpolation', 'normal', 'packet-smoke', 'prediction', 'recovery', ...layered('release-ladder'), ...layered('release-profiles'), ...layered('release-recovery'), ...layered('release-stress'), 'stalls', 'unstable'].sort(),
     );
     // Only the packet lab can run these.
-    expect([...tours.values()].filter((t) => t.requires === 'packet').map((t) => t.name).sort()).toEqual(['censor-check-packet', 'packet-smoke', 'release-ladder-packet', 'release-profiles-packet', 'release-recovery-packet', 'release-stress-packet']);
+    expect([...tours.values()].filter((t) => t.requires === 'packet').map((t) => t.name).sort()).toEqual(['censor-check-packet', 'combat-fairness', 'packet-smoke', 'release-ladder-packet', 'release-profiles-packet', 'release-recovery-packet', 'release-stress-packet']);
     expect(Object.keys(presets)).toContain('broadband');
+    // The duel tour: an empty arena, the duellist autopilot, and compensation switched per step.
+    expect(tours.get('combat-fairness')).toMatchObject({ mode: 'versus', arena: 'empty', bot: 'duellist' });
   });
 
   it('refuses a tour with a mistake before any of it runs', () => {
@@ -24,6 +26,8 @@ describe('scenario files', () => {
     expect(() => loadTour(tour({ set: ['predict all legacy', 'inputs trim'] }), {})).not.toThrow();
     expect(() => loadTour(tour({ set: ['preset nope all'] }), {})).toThrow(/nope/);
     expect(() => loadTour(tour({ events: [{ at: 9, do: 'clear' }] }), {})).toThrow(/outside/);
+    expect(() => loadTour(tour({ set: ['compensate rewind:200'] }), {})).not.toThrow();
+    expect(() => loadTour(tour({ set: ['compensate rewind:9000'] }), {})).toThrow(/1 to 1000/);
   });
 });
 

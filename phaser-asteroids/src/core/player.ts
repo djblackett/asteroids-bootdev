@@ -102,7 +102,13 @@ export interface PlayerState {
   /** Absorbs exactly one hit; has no duration. */
   shieldActive: boolean;
 
-  boost: TimedEffect & { cooldown: number; keyHeld: boolean };
+  /**
+   * `timer` is world time (it decides ramming, the shooting ban and when the boost ends). `travel`, set when a boost starts, is the
+   * same duration counted in the ship's own commands: a command flies boosted only while both have time left. They differ only on an
+   * online server catching up on late commands (`updatePlayer(..., clock = false)`), where a ship plays two commands in one tick:
+   * without `travel`, commands sent before the boost could be flown inside its window, boosted. Absent: no limit but `timer`.
+   */
+  boost: TimedEffect & { cooldown: number; keyHeld: boolean; travel?: number };
   laser: { shotsRemaining: number; cooldown: number; keyHeld: boolean };
 
   /** Distance the ship actually travelled during the last update, per second (drives parallax). */
@@ -258,6 +264,7 @@ export function activateBoost(p: PlayerState): boolean {
   if (p.boost.cooldown > 0 || p.boost.active) return false;
   p.boost.active = true;
   p.boost.timer = BOOST_DURATION;
+  p.boost.travel = BOOST_DURATION;
   p.boost.cooldown = BOOST_COOLDOWN;
   return true;
 }
@@ -279,8 +286,11 @@ export function fireLaser(p: PlayerState): LaserBeam | null {
  * `clock: false` acts on `input` without advancing anything timed (cooldowns, boost, power-ups, respawn protection, a bounce's
  * knock-back). An online server uses it for a command it plays in the same tick as another: the ship moves, turns and presses
  * keys as that command says, but the world's clock, which those timers follow, has not moved.
+ *
+ * `command: false`: there is no command for this update (an online server without one from the player; `input` is then no input).
+ * The world's clock runs as usual, but nothing that counts the player's own commands does (`boost.travel`).
  */
-export function updatePlayer(p: PlayerState, input: PlayerInput, dt: number, clock = true): PlayerUpdateResult {
+export function updatePlayer(p: PlayerState, input: PlayerInput, dt: number, clock = true, command = true): PlayerUpdateResult {
   const result: PlayerUpdateResult = { shots: [], bounce: null, exhaust: null, laser: null, boostStarted: false };
   if (p.lives <= 0) return result;
 
@@ -295,8 +305,12 @@ export function updatePlayer(p: PlayerState, input: PlayerInput, dt: number, clo
 
   if (p.boost.active) {
     p.boost.timer -= timed;
+    // Every command played counts against `travel`, a catch-up pass included, and only commands do: on time it stays equal to
+    // `timer`, and a tick on which the ship waits for a late command costs the boost world time but none of its commands.
+    if (p.boost.travel !== undefined && command) p.boost.travel -= dt;
     if (p.boost.timer <= 0) p.boost.active = false;
   }
+  const boosted = p.boost.active && (p.boost.travel === undefined || p.boost.travel > 0);
   if (p.boost.cooldown > 0) p.boost.cooldown -= timed;
 
   if (p.isRespawning) {
@@ -358,7 +372,7 @@ export function updatePlayer(p: PlayerState, input: PlayerInput, dt: number, clo
   if (input.move !== 0) {
     // Non-inertial: displacement only exists while the key is held.
     const forward = getForwardVector(p.travelHeading ?? p.rotation);
-    const step = PLAYER_SPEED * p.speedMultiplier * (p.boost.active ? BOOST_SPEED_MULTIPLIER : 1) * input.move * dt;
+    const step = PLAYER_SPEED * p.speedMultiplier * (boosted ? BOOST_SPEED_MULTIPLIER : 1) * input.move * dt;
     p.position.x += forward.x * step;
     p.position.y += forward.y * step;
     p.isMoving = true;
@@ -431,6 +445,7 @@ export function respawnPlayer(p: PlayerState, x: number, y: number): void {
   // Boost stops but its cooldown keeps running; laser charges are not refilled.
   p.boost.active = false;
   p.boost.timer = 0;
+  if (p.boost.travel !== undefined) p.boost.travel = 0;
 }
 
 /**
@@ -452,4 +467,5 @@ export function eliminatePlayer(p: PlayerState): void {
   p.shieldActive = false;
   p.boost.active = false;
   p.boost.timer = 0;
+  if (p.boost.travel !== undefined) p.boost.travel = 0;
 }

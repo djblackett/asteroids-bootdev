@@ -28,6 +28,7 @@ import {
   type ServerMessage,
 } from '../protocol';
 import { SnapshotEncoder } from '../snapshotCodec';
+import { shipRewindOf, type LagCompensation } from './compensation';
 import { snapshotFrame, type SnapshotOffer } from './outbound';
 
 /** Versus: what a ship earns for costing another ship a life with a shot or the Laser Beam. */
@@ -70,6 +71,8 @@ export interface MemberLink {
 interface QueuedInput {
   seq: number;
   input: PlayerInput;
+  /** The render tick the client's screen showed when it sampled this command (for lag compensation), if it said. */
+  view?: number;
 }
 
 /** A client instance and its connection attempt number (see the `hello` message). */
@@ -126,6 +129,8 @@ export interface RoomInit {
   random?: () => number;
   /** How late commands are handled (default `catchup`). */
   inputPolicy?: InputPolicy;
+  /** Ship-versus-ship lag compensation (default none here; a `GameServer` passes its own, compensation.ts). */
+  lagCompensation?: LagCompensation | null;
 }
 
 /** A violation the caller should count against the connection. */
@@ -153,6 +158,8 @@ export class Room {
   tickCount = 0;
   /** How late commands are handled; clients are told, and predict accordingly. Can change at any time (the lab does). */
   inputPolicy: InputPolicy;
+  /** Ship-versus-ship lag compensation, or null. Can change at any time (the lab does); applies to shots fired from then on. */
+  lagCompensation: LagCompensation | null;
 
   private readonly timing: RoomTiming;
   private readonly seed: number | undefined;
@@ -172,6 +179,7 @@ export class Room {
     this.seed = init.seed;
     this.random = init.random ?? Math.random;
     this.inputPolicy = init.inputPolicy ?? DEFAULT_INPUT_POLICY;
+    this.lagCompensation = init.lagCompensation ?? null;
   }
 
   setInputPolicy(policy: InputPolicy): void {
@@ -272,11 +280,12 @@ export class Room {
   // --- input ----------------------------------------------------------------------------------------------------------------
 
   /**
-   * Queues a batch of commands, numbered `firstSeq`, `firstSeq + 1`, ... Commands the server already has (a duplicate or a replay)
+   * Queues a batch of commands, numbered `firstSeq`, `firstSeq + 1`, ..., the first made while the client's screen showed render tick
+   * `view` (optional; lag compensation uses it). Commands the server already has (a duplicate or a replay)
    * are skipped; a jump far ahead of what this connection has sent is a violation and is refused whole. The tuples were validated
    * by `parseClientMessage`.
    */
-  receiveInput(member: Member, firstSeq: number, commands: readonly InputTuple[]): InputVerdict {
+  receiveInput(member: Member, firstSeq: number, commands: readonly InputTuple[], view?: number): InputVerdict {
     if (!member.connected) return 'ignored';
     if (member.lastSeq >= 0 && firstSeq > member.lastSeq + MAX_SEQ_JUMP) return 'violation';
     let accepted = false;
@@ -285,7 +294,8 @@ export class Room {
       if (seq <= member.lastSeq) return;
       const input = decodeInput(tuple);
       if (!input) return;
-      member.queue.push({ seq, input });
+      // Commands are sampled a tick apart, so the screen each one was made by is a tick later than the one before.
+      member.queue.push(view === undefined ? { seq, input } : { seq, input, view: view + i });
       member.lastSeq = seq;
       accepted = true;
     });
@@ -309,8 +319,8 @@ export class Room {
    * Under `catchup`, a ship owed ticks takes a second queued command (`earlier` is the first). A disconnected ship gets none.
    * `acting`: the ship is in play. A ship that is out of the round cannot lose ticks it could have used, so it is owed none.
    */
-  private nextInput(member: Member | undefined, acting: boolean): { input: PlayerInput; earlier: PlayerInput | null } {
-    if (!member || !member.connected) return { input: NO_INPUT, earlier: null };
+  private nextInput(member: Member | undefined, acting: boolean): { input: PlayerInput | null; earlier: PlayerInput | null; view?: number } {
+    if (!member || !member.connected) return { input: null, earlier: null };
     const next = member.queue.shift();
     if (next) {
       member.lastInput = next.input;
@@ -318,15 +328,16 @@ export class Room {
       member.starved = 0;
       const input = this.withSkippedPresses(member, next.input);
       const second = this.inputPolicy === 'catchup' && member.debt > 0 && member.queue.length > CATCHUP_CUSHION ? member.queue.shift() : undefined;
-      if (!second) return { input, earlier: null };
+      if (!second) return { input, earlier: null, ...(next.view !== undefined ? { view: next.view } : {}) };
       member.debt--;
       member.lastInput = second.input;
       member.ack = second.seq;
-      return { input: second.input, earlier: input };
+      return { input: second.input, earlier: input, ...(second.view !== undefined ? { view: second.view } : {}) };
     }
     member.starved++;
     if (this.inputPolicy === 'catchup') member.debt = acting ? Math.min(member.debt + 1, CATCHUP_MAX_DEBT) : 0;
-    const input = idleCommand(this.inputPolicy, member.starved, member.lastInput);
+    // `trim` stands in a command of its own choosing; `catchup` has none (null: the ship waits, and the tick is owed instead).
+    const input = this.inputPolicy === 'catchup' ? null : idleCommand(this.inputPolicy, member.starved, member.lastInput);
     if (member.starved > INPUT_STARVE_TICKS) member.lastInput = NO_INPUT;
     return { input, earlier: null };
   }
@@ -445,6 +456,11 @@ export class Room {
     for (const m of this.members) if (m.ship !== null) byShip.set(m.ship, m);
     const next = sim.players.map((p) => this.nextInput(byShip.get(p.playerNumber), p.lives > 0));
     const earlier = next.some((n) => n.earlier) ? next.map((n) => n.earlier) : undefined;
+    const rewind = this.mode === 'versus' ? this.lagCompensation : null;
+    sim.lagCompensation = rewind ? shipRewindOf(rewind) : null;
+    // How far behind this step each shooter's screen was: the step being played now (snapshot ticks are the state after a step)
+    // less the render tick it reported. A client that reports nothing, or a screen ahead of the server, gets none; the cap is the sim's.
+    if (rewind) sim.viewLags = next.map((n) => (n.view !== undefined && Number.isFinite(n.view) ? Math.max(0, this.tickCount - n.view) : 0));
     this.pendingEvents.push(...sim.stepAll(FIXED_DT, next.map((n) => n.input), earlier));
     this.checkRoundEnd();
   }

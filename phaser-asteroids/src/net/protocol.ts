@@ -110,9 +110,10 @@ export type ClientMessage =
   | { t: 'mode'; mode: RoomMode }
   /**
    * `s` is the sequence number of the first command; the rest follow consecutively. `a`, only to a server whose welcome said
-   * `acks`: the tick of the newest snapshot this client has received (docs/multiplayer-congestion.md).
+   * `acks`: the tick of the newest snapshot this client has received (docs/multiplayer-congestion.md). `v`: the render tick the
+   * screen showed (to 0.1 tick) when the first command was sampled, for lag compensation (docs/multiplayer-combat.md).
    */
-  | { t: 'in'; s: number; c: InputTuple[]; a?: number }
+  | { t: 'in'; s: number; c: InputTuple[]; a?: number; v?: number }
   /** The newest snapshot's tick, from a client that is not sending inputs (dead, watching, controls held): `a` without commands. */
   | { t: 'ack'; a: number }
   | { t: 'ping'; c: number };
@@ -373,7 +374,11 @@ export function parseClientMessage(text: string): Parsed<ClientMessage> {
       // Validated here, decoded again by the room: a message with one bad command is refused whole.
       for (const command of raw.c) if (decodeInput(command) === null) return fail('in: command');
       if (raw.a !== undefined && !isTick(raw.a)) return fail('in: ack');
-      return { ok: true, value: { t: 'in', s: raw.s, c: raw.c as InputTuple[], ...(raw.a !== undefined ? { a: raw.a as number } : {}) } };
+      if (raw.v !== undefined && (typeof raw.v !== 'number' || !Number.isFinite(raw.v) || raw.v < 0 || raw.v > MAX_SEQ)) return fail('in: view');
+      return {
+        ok: true,
+        value: { t: 'in', s: raw.s, c: raw.c as InputTuple[], ...(raw.a !== undefined ? { a: raw.a as number } : {}), ...(raw.v !== undefined ? { v: raw.v as number } : {}) },
+      };
     }
     case 'ack': {
       if (!isTick(raw.a)) return fail('ack: tick');

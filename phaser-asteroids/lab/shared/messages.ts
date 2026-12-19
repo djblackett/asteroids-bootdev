@@ -40,6 +40,8 @@ export interface LabState {
   /** Each client's prediction strategy, and the server's late-command policy. */
   prediction: Record<PlayerKey, PredictionStrategyName>;
   inputPolicy: InputPolicy;
+  /** The server's ship-versus-ship lag compensation (a `compensate` name). */
+  compensation: string;
   /** How each client draws everything but its own ship. */
   interpolation: Record<PlayerKey, InterpolationStrategyName>;
   tour: { name: string; title: string; step: number; steps: number; stepTitle: string; secondsLeft: number } | null;

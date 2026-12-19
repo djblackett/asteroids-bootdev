@@ -37,6 +37,10 @@ export interface StackOptions {
   proxyPort?: number;
   seed?: number;
   mode?: 'coop' | 'versus';
+  /** `empty`: the server's field holds only the ships and what they fire (a duel). */
+  arena?: 'empty';
+  /** Which autopilot the pages fly with (default the explorer, lab/web/bot.ts). */
+  bot?: 'explorer' | 'duellist';
   log?: (line: string) => void;
   /** Leave the operating system's own timer accuracy in place (on Windows about 16-31 ms). */
   coarseTimers?: boolean;
@@ -185,7 +189,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     return dir;
   };
 
-  lab = new Lab({ host, network, presets, tours, send, log, writeReport, keepFlying: !options.mortal });
+  lab = new Lab({ host, network, presets, tours, send, log, writeReport, keepFlying: !options.mortal, ...(options.arena ? { arena: options.arena } : {}) });
   const running = lab;
 
   // Watch the server from outside: run after each of its ticks.
@@ -211,6 +215,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     players: Object.fromEntries(PLAYERS.map((p) => [p, network.url(p)])),
     mode: options.mode ?? 'coop',
     seed: options.seed ?? 1,
+    bot: options.bot ?? 'explorer',
     ...(options.publicHost ? { frameHost: PACKET_FRAME_HOST } : {}),
   };
 

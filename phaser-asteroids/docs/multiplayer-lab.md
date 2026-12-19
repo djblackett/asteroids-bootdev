@@ -80,6 +80,7 @@ Targets are `all`, `p1`…`p4`, or a list like `p1,p3`.
 | `predict <target> legacy\|bounded\|neutral\|expiry\|smoothed` | that client's prediction strategy, at once ([multiplayer-prediction.md](multiplayer-prediction.md)) |
 | `inputs catchup\|trim` | the server's handling of late commands, in every room, at once |
 | `interp <target> fixed\|adaptive\|extrapolate\|velocity\|smooth\|elastic\|hybrid\|lagged` | how that client draws everything but its own ship, at once ([multiplayer-interpolation.md](multiplayer-interpolation.md)) |
+| `compensate none\|rewind:<ms>\|laser:<ms>\|fade:<ms>:<ms>` | the server's ship-versus-ship lag compensation, in every room, from the next shot ([multiplayer-combat.md](multiplayer-combat.md); default `rewind:250`) |
 | `tour list`, `tour run <name>`, `tour stop` | scripted tours |
 | `mark <text>` | note something in the log and report |
 | `status`, `stats`, `report` | current state; a live table; write what has been measured |
@@ -154,6 +155,7 @@ commands, runs `events` at their times, and is measured separately.
 | `release-stress-<layer>` | independent impairments, each from a recovered link and followed by a measured 40 s recovery: 250±120 ms with 10 % loss, a half-second round trip, 10 % loss, too little bandwidth, a 5 s outage | 5.7 min |
 | `release-recovery-<layer>` | one cumulative experiment, no settling: sustained 300 and 96 kbit/s, a collapse to 48, recovery, a sudden 500 ms round trip at 200 kbit/s, an 8 s outage, a link flapping between 64 kbit/s and 2 Mbit/s, recovery after each | 4.7 min |
 | `packet-smoke` | packet lab only: one loss step and one blackout, to see the layer work | 1 min |
+| `combat-fairness` | packet lab only: versus duels in an empty arena flown by the duellist; broadband, busy Wi-Fi, P1 far and P1 distant, each without and with lag compensation. Read the **Combat** table ([multiplayer-combat.md](multiplayer-combat.md)) | 6.5 min |
 | `censor-check-<layer>` | only P1 impaired (loss, bursts, jitter, an outage): does a condition make its own browser pause? | 2.2 min |
 
 The release tours come once per layer: `packet` (packet lab only), `message` and `stream`. A step a layer cannot make is reduced
@@ -192,7 +194,15 @@ In the console page each client's label shows its strategy, and the conditions p
 }
 ```
 
-`settleSeconds` at the start of each step are left out of the figures. Every file is checked before anything runs.
+`settleSeconds` at the start of each step are left out of the figures. Every file is checked before anything runs. Two more
+fields make a duel: `"arena": "empty"` (the server's field holds only ships and what they fire) and `"bot": "duellist"` (the pages
+fly the duellist of lab/web/duellist.ts instead of the explorer). A report gets a **Combat** table whenever anyone fired: shots,
+the server's ship hits, the hits the shooter's own page drew (its projectiles drawn touching another, unprotected ship), the
+server's hits as a share of those (totals), then shot by shot (matched by snapshot id): the seen hits the server did not count
+and the counted hits the page never drew (0 and 0 is full agreement), lasers and laser hits, hits taken.
+
+`--compensation <variant>` sets the server's lag compensation before anyone joins; a report of anything but the default is named
+for it (`-none`, `-rewind_150`).
 
 `lab:tour` starts a fresh server, network and browser for each tour, with the tour's seed. That makes runs **comparable, not
 identical**: timing is real, so the game unfolds a little differently each time. Run a tour two or three times before trusting a
@@ -265,6 +275,10 @@ applied or discarded *N*, which is what the player was misled by. Smoothing that
 
 `npm run lab:sim` draws the others with `fixed` unless given `--interpolation <strategy>`: the bots steer by what they see, so
 prediction variants are compared with the drawing held the same.
+
+`npm run lab:residual` and `npm run lab:combat` are the combat laboratory: boost and collisions under late delivery, and
+whether a shot that hits on screen hits on the server, by scripted trials and bot duels. See
+[multiplayer-combat.md](multiplayer-combat.md#how-to-repeat-this).
 
 `npm run lab:interp` is the interpolation lab: it records player 1's snapshot deliveries, frame times and the server's truth, and
 replays the same trace through every strategy. See [multiplayer-interpolation.md](multiplayer-interpolation.md#how-it-was-measured).

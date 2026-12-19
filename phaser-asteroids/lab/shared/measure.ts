@@ -141,6 +141,14 @@ export interface ClientSample {
   controlGapMs: number[];
   /** How long the page was hidden (window minimized, on another desktop, screen locked) since the last sample: nothing is drawn then. */
   hiddenMs: number;
+  /**
+   * Combat (docs/multiplayer-combat.md): this page's own projectiles first drawn since the last sample, and how many of them it drew
+   * touching another (not respawning) ship. Kept whatever the browser did, as the server's own count is.
+   */
+  ownShots?: number;
+  seenHits?: number;
+  /** Those seen hits by round and snapshot id (`round:id`), to be matched against the server's, shot by shot. */
+  seenHitIds?: string[];
 }
 
 export const emptySample = (): ClientSample => ({
@@ -174,4 +182,7 @@ export const emptySample = (): ClientSample => ({
   unacked: 0,
   controlGapMs: [],
   hiddenMs: 0,
+  ownShots: 0,
+  seenHits: 0,
+  seenHitIds: [],
 });

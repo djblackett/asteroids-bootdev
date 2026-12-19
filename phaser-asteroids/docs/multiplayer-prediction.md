@@ -265,7 +265,8 @@ of the round. The player's intent is the same in every schedule, so the schedule
 | Question | Finding |
 | --- | --- |
 | Movement speed and distance | Safe. Commands played are never more than ticks elapsed (debt comes only from ticks with no command), so the path flown by any tick is at most that many commands: tested for every schedule. A flood is trimmed to real time. |
-| Collisions | A catching-up ship moves two commands in one tick (10 px, 25 px boosted), and collisions are checked once, at the end of the tick. The smallest contact is a ship and an enemy shot (26 px between centres, 52 px across); a ship moving 25 px cannot step over one, only graze past a contact shorter than the step. See below. |
+| Collisions | A catching-up ship moves two commands in one tick (10 px, 25 px boosted), and collisions are checked once, at the end of the tick. The smallest contact is a ship and an enemy shot (26 px between centres, 52 px across); a ship moving 25 px cannot step over one, only graze past a contact shorter than the step. Measured since: under one skipped graze a minute at worst, none in versus. See below. |
+| Boost distance | **Exploitable until 2026-12-19, now fixed** (a later audit, [multiplayer-combat.md](multiplayer-combat.md)): late commands inside a boost's world window were all flown boosted, so a lag switch timed to the press flew up to 157 px further a boost. Boost travel is now also counted in commands. |
 | Cooldowns: shots, laser, boost | **Exploitable in the first version, now fixed.** Cooldowns ran on the ship's own updates, and a catching-up ship gets two a tick, so its cooldowns ran out up to 1.5 times faster than the world's. A lag switch holding about half the time (24 of every 48 ticks, 12 of 24, 20 of 40) shot 56, 62 and 66 times in 15 s against 48 on time: up to +37%; it fired 8 lasers in 6 s against 6, and started 6 boosts in 33 s against 5. After the fix, the same schedules shoot 38 to 46 times (never above 48), fire 5 to 6 lasers and start 5 boosts: at or below on-time delivery, because the ship stands still for the time it holds. |
 | Power-up and respawn timers | Ran out early, not late: the same double updates shortened them, up to 0.4 s a hiccup (3.13 s left of a 5 s power-up that should have had 3.5). A disadvantage for a player on a bad link, so a fairness fault of the other kind. Fixed by the same change. |
 | Ammunition | Safe. Laser charges are spent per press and cannot be refilled by timing; the 15-charge cap held in every schedule. |
@@ -283,30 +284,37 @@ waits still has its timers run (it is in the world), so nothing is lost or gaine
 | Follows | What |
 | --- | --- |
 | **The world's clock** (server ticks, one per tick whatever the link does) | Shot, laser and boost cooldowns; boost duration; Rapid Fire, Multi-Shot, Chain Lightning and MEGA POWER durations; respawn protection; the knock-back after a wall bounce; exhaust sparks; the round, difficulty, spawns, UFOs, the combo window, slow motion, and the start-of-round cooldown. |
-| **The commands the player sent** | Where the ship is and where it points; whether a key was pressed (a fire, laser or boost press is acted on in the tick its command is played); how far each command moves the ship (10 px, or 25 px boosted). |
+| **The commands the player sent** | Where the ship is and where it points; whether a key was pressed (a fire, laser or boost press is acted on in the tick its command is played); how far each command moves the ship (5 px, or 12.5 px boosted); how many commands a boost flies boosted (also bounded by its world-time window). |
 
 ### Intentional differences and their consequences
 
 1. **A late command acts on the world as it is when it is played.** A late fire press is gated by the cooldown as of that tick, and
    a tap that fell in the first command of a catch-up pair is gated by the cooldown one tick earlier than on time. A late player can
    lose a shot to this; they cannot gain one.
-2. **Boost is a window of world time, movement is commands.** Late commands that land inside a boost are flown boosted. A player
-   who stands still 0.4 s before a boost and sends those 24 commands into it flies up to 24 steps at 12.5 px rather than 5 px:
-   at most 180 px more, once per boost (8 s apart), paid for by the 0.4 s standing still. Not mitigated; `fairness.test.ts` bounds it.
+2. **Boost is a window of world time, and a budget of the ship's own commands.** Late commands that land inside a boost are flown
+   boosted, but no more of them than on time: a boost also carries `travel`, its 3 s counted in commands, and a command flies
+   boosted only while both have time left. Until 2026-12-19 it was world time alone, and a lag switch timed to the press (hold the
+   upload 0.2-0.4 s after pressing boost) flew 67-157 px further every boost; see
+   [multiplayer-combat.md](multiplayer-combat.md), "Boost: an exploit, fixed". Now no schedule flies further boosted than on time,
+   and a late player can lose a little of a boost (commands arriving after its world window), never gain.
 3. **A shot fired by the first command of a catch-up pair** starts where that command put the ship and moves once with the others, so
    it is one step behind where it would have been on time: late shots fly later, never ahead.
 4. **Collisions are checked at the end of each tick.** A ship moving two commands in a tick is not tested between them, so a
    contact shorter than the step (10 px along its path, 25 px boosted) can be skipped while it catches up: a graze, not a hit through
-   the middle of anything (the smallest contact is 52 px across). It is a small advantage to the late ship, bounded by the same 0.4 s
-   of debt, and costs it the 0.4 s of standing still in the open that earned it.
+   the middle of anything (the smallest contact is 52 px across). Measured (`npm run lab:residual -- skips`): at most 0.9 skipped
+   contacts a minute, in the jitter scenario, all asteroid and power-up grazes; none in versus. Not corrected: a second collision
+   pass for catch-up commands would change the simulation for everyone, for less than one graze a minute
+   ([multiplayer-combat.md](multiplayer-combat.md)).
 5. **While it waits, the ship holds still and is not protected.** No input means no movement, no shots and no boost, but respawn
    protection still runs out and hits still land. The waiting ship is the vulnerable one.
 
 ### What a competitive player can still do
 
 Pause deliberately for up to 0.4 s, then play those commands in half the time. They are the commands they chose when they sent
-them, played later, and the ship stood in the open meanwhile. Over any stretch it has flown no further, shot no more and boosted no
-more often than on-time commands would have. Anything longer than the debt cap is discarded, not made up.
+them, played later, and the ship stood in the open meanwhile. Over any stretch it has flown no further (boosted or not), shot no
+more and boosted no more often than on-time commands would have. Anything longer than the debt cap is discarded, not made up.
+In versus, shots are judged against where their targets were on the shooter's screen, up to 250 ms
+([multiplayer-combat.md](multiplayer-combat.md)): a client can claim an older screen than it had, and gains at most that cap.
 
 ## Measured and estimated worst cases
 
@@ -346,6 +354,8 @@ npm run lab:tour -- prediction --prediction legacy --input-policy trim     # liv
 npm run lab:tour -- prediction --prediction bounded --input-policy catchup
 node dist-lab/node/main.js --compare lab/results/<before>/report.json lab/results/<after>/report.json
 ```
+
+Residual catch-up effects and combat: `npm run lab:residual`, `npm run lab:combat` ([multiplayer-combat.md](multiplayer-combat.md)).
 
 Tests: `multiplayer/tests/prediction.test.ts` (server policies, modes through each kind of stall, smoothing, the worst-case
 onset), `multiplayer/tests/fairness.test.ts` (late and adversarial delivery against on-time commands: movement, shots, lasers,

@@ -220,7 +220,7 @@ export class Predictor {
     if (!this.state) return null;
     if (seq === null) {
       this.silent = true;
-      updatePlayer(this.state, NO_INPUT, FIXED_DT);
+      updatePlayer(this.state, NO_INPUT, FIXED_DT, true, this.idleIsCommand);
       return null;
     }
     if (this.silent) this.resumeSeq = seq;
@@ -230,10 +230,15 @@ export class Predictor {
     if (this.pending.length > limit) this.pending.splice(0, this.pending.length - limit);
     // Starved (or gone silent while starved): the server is running the ship without us, and will throw these inputs away.
     if (this.mode === 'starved' || (this.mode === 'blind' && this.starvedBySnapshot)) {
-      updatePlayer(this.state, this.idleInput(++this.idleTick), FIXED_DT);
+      updatePlayer(this.state, this.idleInput(++this.idleTick), FIXED_DT, true, this.idleIsCommand);
       return null;
     }
     return updatePlayer(this.state, input, FIXED_DT);
+  }
+
+  /** Whether the server counts a tick without a command as one of the ship's commands (`trim` stands one in; `catchup` waits). */
+  private get idleIsCommand(): boolean {
+    return this.inputPolicy !== 'catchup';
   }
 
   /** What the server feeds a ship on its `n`th tick without a command. */
@@ -274,7 +279,7 @@ export class Predictor {
       // ship as the server will have it after that many more ticks without us.
       this.starvedLead = Math.max(0, this.pending.length - idle);
       this.idleTick = idle;
-      for (let i = 0; i < this.starvedLead; i++) updatePlayer(next, this.idleInput(++this.idleTick), FIXED_DT);
+      for (let i = 0; i < this.starvedLead; i++) updatePlayer(next, this.idleInput(++this.idleTick), FIXED_DT, true, this.idleIsCommand);
       if (this.mode === 'live') this.mode = 'starved';
     } else {
       for (const p of this.pending) updatePlayer(next, p.input, FIXED_DT);
