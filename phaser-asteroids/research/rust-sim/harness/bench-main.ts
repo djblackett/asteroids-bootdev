@@ -344,6 +344,9 @@ async function roomJob(job: RoomJob): Promise<RoomJobResult> {
     for (let r = 0; r < n; r++) {
       const t0 = now();
       let frames: string[] | null = null;
+      // Simulation and snapshot split: the TypeScript room times them itself; WASM does both in one call (see the sim-only rows).
+      let simPart = 0;
+      let snapPart = 0;
       if (hh) {
         if (hh.x.room_step(wasmRooms[r]!, job.snapshots ? 1 : 0)) {
           hh.x.room_frames(wasmRooms[r]!);
@@ -351,9 +354,12 @@ async function roomJob(job: RoomJob): Promise<RoomJobResult> {
         }
       } else {
         const c = tsRooms[r]!.step(job.snapshots, now);
+        simPart = c.sim;
+        snapPart = c.snapshot;
         if (c.wroteFrames) frames = tsRooms[r]!.frames;
       }
       const t1 = now();
+      if (hh) simPart = t1 - t0;
       let d = 0;
       if (frames && job.deflate) {
         // ws hands each frame to zlib (libuv's thread pool) and moves on; the time here is the main thread's share.
@@ -366,8 +372,8 @@ async function roomJob(job: RoomJob): Promise<RoomJobResult> {
       }
       if (!job.digestOnly) {
         res.roomTicks[k] = t1 - t0 + d;
-        res.sim[k] = t1 - t0;
-        if (frames) res.snap[s++] = t1 - t0;
+        res.sim[k] = simPart;
+        if (frames) res.snap[s++] = hh ? t1 - t0 : snapPart;
         k++;
       }
     }
@@ -477,6 +483,7 @@ async function matrixRooms(): Promise<void> {
   ];
   const variants = [
     { label: 'sim+snapshot+deflate', extra: [] as string[] },
+    { label: 'sim+snapshot', extra: ['--no-deflate'] },
     { label: 'sim only', extra: ['--no-snapshots'] },
   ];
   for (const v of variants) {
@@ -494,12 +501,12 @@ async function matrixRooms(): Promise<void> {
     }
   }
   fs.writeFileSync(path.join(RESULTS, `rooms-matrix${quick ? '-quick' : ''}.json`), JSON.stringify({ host: hostInfo(), ticks, rows }, null, 2));
-  console.log('| work | rooms | threads | impl | room-ticks/s | room tick p50 ms | p99 ms | p99.9 ms | thread tick p99 ms | >16.7 ms | CPU s | peak RSS MiB | wire/raw |');
+  console.log('| work | rooms | threads | impl | room-ticks/s | CPU µs per room-tick | room tick p50 ms | p99 ms | p99.9 ms | thread tick p99 ms | >16.7 ms | peak RSS MiB | wire/raw |');
   console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of rows) {
     const rss = (r.peakRssBytes ?? r.peakWorkingSetBytes) / 1048576;
     console.log(
-      `| ${r.variant} | ${r.rooms} | ${r.threads} | ${r.impl} | ${r.roomTicksPerSec.toFixed(0)} | ${r.roomTickMs.p50.toFixed(3)} | ${r.roomTickMs.p99.toFixed(3)} | ${r.roomTickMs.p999.toFixed(3)} | ${r.threadTickMs.p99.toFixed(2)} | ${r.threadTicksOver16ms} | ${(r.cpuMs / 1000).toFixed(1)} | ${rss.toFixed(0)} | ${r.rawBytes ? (r.wireBytes / r.rawBytes).toFixed(3) : '-'} |`,
+      `| ${r.variant} | ${r.rooms} | ${r.threads} | ${r.impl} | ${r.roomTicksPerSec.toFixed(0)} | ${((r.cpuMs * 1000) / (r.rooms * r.ticks)).toFixed(1)} | ${r.roomTickMs.p50.toFixed(3)} | ${r.roomTickMs.p99.toFixed(3)} | ${r.roomTickMs.p999.toFixed(3)} | ${r.threadTickMs.p99.toFixed(2)} | ${r.threadTicksOver16ms} | ${rss.toFixed(0)} | ${r.rawBytes ? (r.wireBytes / r.rawBytes).toFixed(3) : '-'} |`,
     );
   }
 }

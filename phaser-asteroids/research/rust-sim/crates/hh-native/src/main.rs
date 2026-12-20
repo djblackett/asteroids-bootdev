@@ -113,6 +113,10 @@ impl Args {
     fn flag(&self, name: &str) -> bool {
         self.0.iter().any(|a| a == name)
     }
+    #[cfg_attr(not(feature = "trig-variants"), allow(dead_code))]
+    fn opt(&self, name: &str) -> Option<&str> {
+        self.0.iter().position(|a| a == name).and_then(|i| self.0.get(i + 1)).map(String::as_str)
+    }
     fn num(&self, name: &str, default: f64) -> f64 {
         self.0.iter().position(|a| a == name).and_then(|i| self.0.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(default)
     }
@@ -345,7 +349,7 @@ fn scan(a: &Args) {
     let threads = a.num("--threads", 16.0) as u32;
     let stress = a.flag("--stress");
     let jitter = a.flag("--jitter");
-    let mut found: Vec<(u64, u32)> = std::thread::scope(|s| {
+    let mut found: Vec<(u64, u32, i64)> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..threads)
             .map(|t| {
                 s.spawn(move || {
@@ -366,7 +370,7 @@ fn scan(a: &Args) {
                             sim.step_all(hh_sim::consts::FIXED_DT, &[hh_sim::Slot::Cmd(i)], None);
                             tick += 1;
                         }
-                        out.push((tick, seed));
+                        out.push((tick, seed, sim.total_score()));
                         seed += threads;
                     }
                     out
@@ -375,10 +379,182 @@ fn scan(a: &Args) {
             .collect();
         hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
+    if a.flag("--dump") {
+        found.sort_by_key(|f| f.1);
+        for (t, s, score) in &found {
+            println!("{s} {t} {score}");
+        }
+        return;
+    }
     found.sort_by(|a, b| b.cmp(a));
-    let top: Vec<String> = found.iter().take(10).map(|(t, s)| format!("{{\"seed\":{s},\"ticks\":{t}}}")).collect();
+    let top: Vec<String> = found.iter().take(10).map(|(t, s, _)| format!("{{\"seed\":{s},\"ticks\":{t}}}")).collect();
     let mean = found.iter().map(|f| f.0 as f64).sum::<f64>() / found.len().max(1) as f64;
     println!("{{\"games\":{},\"meanTicks\":{mean:.0},\"top\":[{}]}}", found.len(), top.join(","));
+}
+
+/// The cross-engine experiment (research build: `--features trig-variants`). For each seed: record a bot game under the reference
+/// math (inputs rounded as a replay records them), then replay those fixed inputs under each variant math, as a server would verify a
+/// replay recorded on another engine. Prints per variant how many replays would verify to a different result.
+#[cfg(feature = "trig-variants")]
+fn flip(a: &Args) {
+    use hh_sim::jsmath::variant;
+    let count = a.num("--count", 2000.0) as u32;
+    let threads = a.num("--threads", 16.0) as u32;
+    // Seeds up to --trace also keep a per-tick digest of the observable state, to find the first tick each variant departs from it.
+    let trace = a.num("--trace", 300.0) as u32;
+    if let Some(seed) = a.opt("--explain") {
+        return flip_explain(seed.parse().expect("--explain <seed>"), a.num("--mode", 2.0) as u8);
+    }
+    type Res = (u64, i64, i64, bool, i64); // ticks, score, game-over tick (-1: none), final state differs, first differing tick
+    let rows: Vec<(u32, u64, i64, [Res; 2])> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..threads)
+            .map(|t| {
+                s.spawn(move || {
+                    let mut out = Vec::new();
+                    let mut seed = t + 1;
+                    while seed <= count {
+                        variant::set(0, seed);
+                        let traced = seed <= trace;
+                        let mut sim = hh_sim::GameSim::new(&hh_sim::SimOptions::ranked(seed));
+                        let mut inputs = Vec::new();
+                        let mut ref_trace = Vec::new();
+                        while !sim.game_over && inputs.len() < 72000 {
+                            let mut i = hh_sim::bot::decide(&sim, &sim.players[0], inputs.len() as u64, false);
+                            if let Some(st) = i.steer.as_mut() {
+                                st.heading = hh_sim::jsmath::round(st.heading * 100.0) / 100.0;
+                            }
+                            sim.step_all(hh_sim::consts::FIXED_DT, &[hh_sim::Slot::Cmd(i)], None);
+                            inputs.push(i);
+                            if traced {
+                                ref_trace.push(hh_sim::digest::digest(&sim, false));
+                            }
+                        }
+                        let (ref_ticks, ref_score) = (inputs.len() as u64, sim.total_score());
+                        let ref_final = hh_sim::digest::digest(&sim, false);
+                        let mut res = [(0u64, 0i64, -1i64, false, -1i64); 2];
+                        for (k, mode) in [1u8, 2u8].iter().enumerate() {
+                            variant::set(*mode, seed);
+                            let mut v = hh_sim::GameSim::new(&hh_sim::SimOptions::ranked(seed));
+                            let mut over_at = -1i64;
+                            let mut first_diff = -1i64;
+                            for (t, i) in inputs.iter().enumerate() {
+                                v.step_all(hh_sim::consts::FIXED_DT, &[hh_sim::Slot::Cmd(*i)], None);
+                                if traced && first_diff < 0 && hh_sim::digest::digest(&v, false) != ref_trace[t] {
+                                    first_diff = t as i64;
+                                }
+                                if v.game_over && over_at < 0 {
+                                    over_at = t as i64;
+                                    break;
+                                }
+                            }
+                            let differs = hh_sim::digest::digest(&v, false) != ref_final;
+                            res[k] = ((over_at + 1) as u64, v.total_score(), over_at, differs, first_diff);
+                        }
+                        out.push((seed, ref_ticks, ref_score, res));
+                        seed += threads;
+                    }
+                    out
+                })
+            })
+            .collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let names = ["glibc sin/cos", "1-ulp noise in 3.5% of sin/cos/atan2"];
+    let mut parts = Vec::new();
+    for k in 0..2 {
+        let flips: Vec<_> = rows.iter().filter(|r| r.3[k].0 != r.1 || r.3[k].1 != r.2).collect();
+        let early = flips.iter().filter(|r| r.3[k].2 >= 0 && (r.3[k].2 as u64) + 1 < r.1).count();
+        let survived = flips.iter().filter(|r| r.3[k].2 < 0).count();
+        let ex = flips.first().map(|r| format!("{{\"seed\":{},\"refTicks\":{},\"refScore\":{},\"ticks\":{},\"score\":{}}}", r.0, r.1, r.2, r.3[k].0, r.3[k].1)).unwrap_or("null".into());
+        let state_differs = rows.iter().filter(|r| r.3[k].3).count();
+        let traced: Vec<_> = rows.iter().filter(|r| r.0 <= trace).collect();
+        let mut firsts: Vec<i64> = traced.iter().filter(|r| r.3[k].4 >= 0).map(|r| r.3[k].4).collect();
+        firsts.sort();
+        let q = |p: f64| firsts.get(((firsts.len() as f64 - 1.0) * p).round() as usize).copied().unwrap_or(-1);
+        parts.push(format!(
+            "{{\"variant\":{:?},\"replays\":{},\"verdictChanged\":{},\"diedEarlier\":{},\"survivedToEnd\":{},\"finalStateDiffers\":{state_differs},\
+             \"traced\":{},\"tracedDiverged\":{},\"firstDivergentTick\":{{\"min\":{},\"p50\":{},\"max\":{}}},\"example\":{ex}}}",
+            names[k],
+            rows.len(),
+            flips.len(),
+            early,
+            survived,
+            traced.len(),
+            firsts.len(),
+            q(0.0),
+            q(0.5),
+            q(1.0)
+        ));
+    }
+    let mean = rows.iter().map(|r| r.1 as f64).sum::<f64>() / rows.len() as f64;
+    println!("{{\"meanTicks\":{mean:.0},\"variants\":[{}]}}", parts.join(","));
+}
+
+/// One seed of the cross-engine experiment in detail: the fields that differ at the first divergent tick and at the end.
+#[cfg(feature = "trig-variants")]
+fn flip_explain(seed: u32, mode: u8) {
+    use hh_sim::jsmath::variant;
+    use std::collections::BTreeMap;
+    let run = |m: u8, inputs: Option<&[hh_sim::PlayerInput]>, stop: Option<usize>| {
+        variant::set(m, seed);
+        let mut sim = hh_sim::GameSim::new(&hh_sim::SimOptions::ranked(seed));
+        let mut rec = Vec::new();
+        let mut digests = Vec::new();
+        loop {
+            let t = digests.len();
+            if stop == Some(t) || sim.game_over || t >= 72000 || inputs.is_some_and(|i| t >= i.len()) {
+                break;
+            }
+            let i = match inputs {
+                Some(i) => i[t],
+                None => {
+                    let mut i = hh_sim::bot::decide(&sim, &sim.players[0], t as u64, false);
+                    if let Some(st) = i.steer.as_mut() {
+                        st.heading = hh_sim::jsmath::round(st.heading * 100.0) / 100.0;
+                    }
+                    i
+                }
+            };
+            sim.step_all(hh_sim::consts::FIXED_DT, &[hh_sim::Slot::Cmd(i)], None);
+            rec.push(i);
+            digests.push(hh_sim::digest::digest(&sim, false));
+        }
+        (sim, rec, digests)
+    };
+    let (ref_end, inputs, ref_d) = run(0, None, None);
+    let (var_end, _, var_d) = run(mode, Some(&inputs), None);
+    let first = ref_d.iter().zip(&var_d).position(|(a, b)| a != b);
+    let diff = |a: &hh_sim::GameSim, b: &hh_sim::GameSim| {
+        let (da, db) = (hh_sim::digest::dump(a, false), hh_sim::digest::dump(b, false));
+        let set: std::collections::HashSet<&String> = da.iter().collect();
+        let mut by_field: BTreeMap<String, usize> = BTreeMap::new();
+        let mut lines = Vec::new();
+        for l in db.iter().filter(|l| !set.contains(l)) {
+            let name = l.split('=').next().unwrap_or("");
+            let field: String = name.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect();
+            *by_field.entry(field).or_default() += 1;
+            if lines.len() < 8 {
+                lines.push(format!("{l:?}"));
+            }
+        }
+        let fields: Vec<String> = by_field.iter().map(|(k, v)| format!("{k:?}:{v}")).collect();
+        format!("{{\"lines\":{},\"variantOnly\":[{}],\"fields\":{{{}}}}}", db.len(), lines.join(","), fields.join(","))
+    };
+    let at_first = first.map(|t| {
+        let (a, _, _) = run(0, Some(&inputs), Some(t + 1));
+        let (b, _, _) = run(mode, Some(&inputs), Some(t + 1));
+        diff(&a, &b)
+    });
+    println!(
+        "{{\"seed\":{seed},\"mode\":{mode},\"refTicks\":{},\"refScore\":{},\"ticks\":{},\"score\":{},\"firstDivergentTick\":{},\"atFirst\":{},\"atEnd\":{}}}",
+        ref_d.len(),
+        ref_end.total_score(),
+        var_d.len(),
+        var_end.total_score(),
+        first.map(|t| t as i64).unwrap_or(-1),
+        at_first.unwrap_or("null".into()),
+        diff(&ref_end, &var_end)
+    );
 }
 
 fn main() {
@@ -389,6 +565,8 @@ fn main() {
         Some("rooms") => rooms(&a, false),
         Some("digest-rooms") => rooms(&a, true),
         Some("scan") => scan(&a),
+        #[cfg(feature = "trig-variants")]
+        Some("flip") => flip(&a),
         _ => {
             eprintln!("usage: hh-native verify <replay.json> [...] | rooms [...] | digest-rooms [...]");
             std::process::exit(2);

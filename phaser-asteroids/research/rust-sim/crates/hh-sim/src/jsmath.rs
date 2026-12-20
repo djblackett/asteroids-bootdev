@@ -18,7 +18,48 @@
 use crate::sincostab::SINCOSTAB;
 
 /// `Math.sin` / `Math.cos` as Node and workerd compute them (V8's fdlibm). See `glibc_sin` for Chrome's.
+#[cfg(not(feature = "trig-variants"))]
 pub use crate::fdlibm::{cos, sin};
+
+/// Research builds only (`--features trig-variants`; the cross-engine experiment of the report): per thread, compute sin/cos/atan2
+/// as another engine would. 0: the reference (fdlibm). 1: glibc's sin/cos (V8 14.6 GN/clang builds, i.e. Chrome of that line).
+/// 2: fdlibm with the last bit flipped at random in 3.5 % of sin/cos/atan2 calls (Chrome 159's measured disagreement with Node).
+#[cfg(feature = "trig-variants")]
+pub mod variant {
+    use std::cell::Cell;
+    thread_local!(static MODE: Cell<u8> = const { Cell::new(0) }; static NOISE: Cell<u32> = const { Cell::new(1) });
+    pub fn set(mode: u8, noise_seed: u32) {
+        MODE.with(|m| m.set(mode));
+        NOISE.with(|c| c.set(noise_seed ^ 0xa5a5_5a5a));
+    }
+    pub fn mode() -> u8 {
+        MODE.with(|m| m.get())
+    }
+    #[inline]
+    pub fn noise(v: f64) -> f64 {
+        if mode() != 2 {
+            return v;
+        }
+        NOISE.with(|c| {
+            let mut r = crate::rng::Rng { state: c.get() };
+            let x = r.next();
+            c.set(r.state);
+            if x < 0.035 && v.is_finite() && v != 0.0 {
+                f64::from_bits(if x < 0.0175 { v.to_bits() + 1 } else { v.to_bits() - 1 })
+            } else {
+                v
+            }
+        })
+    }
+}
+#[cfg(feature = "trig-variants")]
+pub fn sin(x: f64) -> f64 {
+    if variant::mode() == 1 { glibc_sin(x) } else { variant::noise(crate::fdlibm::sin(x)) }
+}
+#[cfg(feature = "trig-variants")]
+pub fn cos(x: f64) -> f64 {
+    if variant::mode() == 1 { glibc_cos(x) } else { variant::noise(crate::fdlibm::cos(x)) }
+}
 
 // --- glibc sin/cos (V8 14.6 third_party/glibc/src/sysdeps/ieee754/dbl-64/s_sin.c, usncs.h, branred.c; LGPL-2.1) -------------
 
@@ -260,6 +301,9 @@ fn branred(x: f64) -> (i32, f64, f64) {
 /// V8 `Math.atan2` (fdlibm `__ieee754_atan2`).
 #[inline]
 pub fn atan2(y: f64, x: f64) -> f64 {
+    #[cfg(feature = "trig-variants")]
+    return variant::noise(libm::atan2(y, x));
+    #[cfg(not(feature = "trig-variants"))]
     libm::atan2(y, x)
 }
 

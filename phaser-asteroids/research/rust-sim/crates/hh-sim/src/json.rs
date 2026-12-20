@@ -141,29 +141,61 @@ pub fn js_string(v: Option<V<'_, '_>>) -> String {
 /// `Number.prototype.toString()` (ECMA-262 Number::toString, radix 10). Rust's `{:e}` gives the same shortest round-trip digits;
 /// only the layout differs.
 pub fn js_number(v: f64) -> String {
+    let mut out = String::new();
+    write_js_number(&mut out, v);
+    out
+}
+
+/// A fixed buffer for `{:e}`: the longest is "-1.2345678901234567e-308" (24 bytes).
+struct Buf {
+    b: [u8; 40],
+    n: usize,
+}
+impl Write for Buf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.b[self.n..self.n + s.len()].copy_from_slice(s.as_bytes());
+        self.n += s.len();
+        Ok(())
+    }
+}
+
+/// `js_number` appended to `out` with no allocation (snapshots print hundreds of numbers a tick: profiled, results/rooms-*).
+pub fn write_js_number(out: &mut String, v: f64) {
     if v.is_nan() {
-        return "NaN".into();
+        return out.push_str("NaN");
     }
     if v == 0.0 {
-        return "0".into(); // -0 too
+        return out.push('0'); // -0 too
     }
     if v.is_infinite() {
-        return if v > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+        return out.push_str(if v > 0.0 { "Infinity" } else { "-Infinity" });
     }
-    let mut out = String::new();
-    let a = if v < 0.0 {
+    // Integers below 2^53 print as their exact digits (above, JS prints the shortest digits padded with zeros).
+    if v.trunc() == v && v.abs() < 9007199254740992.0 {
+        let _ = write!(out, "{}", v as i64);
+        return;
+    }
+    if v < 0.0 {
         out.push('-');
-        -v
-    } else {
-        v
-    };
-    let e = format!("{a:e}"); // d[.ddd]e<exp>
-    let (mant, exp) = e.split_once('e').unwrap();
-    let digits: String = mant.chars().filter(|c| *c != '.').collect();
-    let k = digits.len() as i32;
-    let n = exp.parse::<i32>().unwrap() + 1; // value = 0.digits * 10^n
+    }
+    let mut buf = Buf { b: [0; 40], n: 0 };
+    let _ = write!(buf, "{:e}", v.abs()); // d[.ddd]e<exp>
+    let e = &buf.b[..buf.n];
+    let epos = e.iter().position(|&c| c == b'e').unwrap();
+    let (mant, exp) = (&e[..epos], &e[epos + 1..]);
+    let mut digits = [0u8; 20];
+    let mut k = 0usize;
+    for &c in mant {
+        if c != b'.' {
+            digits[k] = c;
+            k += 1;
+        }
+    }
+    let digits = std::str::from_utf8(&digits[..k]).unwrap();
+    let k = k as i32;
+    let n = std::str::from_utf8(exp).unwrap().parse::<i32>().unwrap() + 1; // value = 0.digits * 10^n
     if k <= n && n <= 21 {
-        out.push_str(&digits);
+        out.push_str(digits);
         for _ in 0..(n - k) {
             out.push('0');
         }
@@ -176,7 +208,7 @@ pub fn js_number(v: f64) -> String {
         for _ in 0..(-n) {
             out.push('0');
         }
-        out.push_str(&digits);
+        out.push_str(digits);
     } else {
         out.push_str(&digits[..1]);
         if k > 1 {
@@ -186,15 +218,14 @@ pub fn js_number(v: f64) -> String {
         out.push('e');
         let x = n - 1;
         out.push(if x < 0 { '-' } else { '+' });
-        write!(out, "{}", x.abs()).unwrap();
+        let _ = write!(out, "{}", x.abs());
     }
-    out
 }
 
 /// A JSON-stringified number (`JSON.stringify`: non-finite numbers become null).
 pub fn json_number(out: &mut String, v: f64) {
     if v.is_finite() {
-        out.push_str(&js_number(v));
+        write_js_number(out, v);
     } else {
         out.push_str("null");
     }
@@ -524,6 +555,13 @@ mod tests {
             assert_eq!(js_number(v), s, "{v:e}");
         }
     }
+    #[test]
+    fn integers_print_like_javascript() {
+        for (v, t) in [(9007199254740991.0, "9007199254740991"), (-42.0, "-42"), (9007199254740992.0, "9007199254740992"), (1e20, "100000000000000000000")] {
+            assert_eq!(js_number(v), t);
+        }
+    }
+
     #[test]
     fn deep_nesting_parses_like_v8() {
         let deep = "[".repeat(200_000) + &"]".repeat(200_000);

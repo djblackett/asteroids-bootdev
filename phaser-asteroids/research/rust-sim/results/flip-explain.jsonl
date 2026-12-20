@@ -1,0 +1,12 @@
+{"seed":1,"mode":1,"refTicks":19044,"refScore":28867,"ticks":19044,"score":28867,"firstDivergentTick":1012,"atFirst":{"lines":274,"variantOnly":["shots[1].velocity=4051c911d7795939"],"fields":{"shots[#].velocity":1}},"atEnd":{"lines":369,"variantOnly":[],"fields":{}}}
+
+{"seed":1,"mode":2,"refTicks":19044,"refScore":28867,"ticks":19044,"score":28867,"firstDivergentTick":432,"atFirst":{"lines":163,"variantOnly":["shots[2].velocity=407f3fffffffffff"],"fields":{"shots[#].velocity":1}},"atEnd":{"lines":369,"variantOnly":[],"fields":{}}}
+
+{"seed":2,"mode":1,"refTicks":11451,"refScore":10411,"ticks":11451,"score":10411,"firstDivergentTick":498,"atFirst":{"lines":209,"variantOnly":["ufos[0].targetVelocity=c058ef53e1108f24"],"fields":{"ufos[#].targetVelocity":1}},"atEnd":{"lines":313,"variantOnly":["ufoShots[0].velocity=c067ff496bcf57be"],"fields":{"ufoShots[#].velocity":1}}}
+
+{"seed":2,"mode":2,"refTicks":11451,"refScore":10411,"ticks":11451,"score":10411,"firstDivergentTick":112,"atFirst":{"lines":127,"variantOnly":["shots[2].velocity=407f3fffffffffff"],"fields":{"shots[#].velocity":1}},"atEnd":{"lines":313,"variantOnly":["players[0].position=4084ceb2f840404b","shots[0].position=4081f1d2360ae902"],"fields":{"players[#].position":1,"shots[#].position":1}}}
+
+{"seed":3,"mode":1,"refTicks":5276,"refScore":4827,"ticks":5276,"score":4827,"firstDivergentTick":340,"atFirst":{"lines":121,"variantOnly":["ufoShots[0].velocity=c0700a1ffdcafe58"],"fields":{"ufoShots[#].velocity":1}},"atEnd":{"lines":453,"variantOnly":["asteroids[1].velocity=c0572401c6e4e78f","asteroids[1].velocity=c03b368f0d27704f","asteroids[7].velocity=4036354667d7f7a7","shots[0].velocity=c065b972052e038f"],"fields":{"asteroids[#].velocity":3,"shots[#].velocity":1}}}
+
+{"seed":3,"mode":2,"refTicks":5276,"refScore":4827,"ticks":5276,"score":4827,"firstDivergentTick":833,"atFirst":{"lines":187,"variantOnly":["asteroids[3].velocity=c047d536debcb5a2"],"fields":{"asteroids[#].velocity":1}},"atEnd":{"lines":453,"variantOnly":["powerups[0].velocity=c02f00f1c2735f0c"],"fields":{"powerups[#].velocity":1}}}
+
