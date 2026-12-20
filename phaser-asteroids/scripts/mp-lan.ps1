@@ -68,6 +68,13 @@ if (-not (Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue)) {
   Write-Host "Firewall rule $ruleName already exists."
 }
 
+# Refuse to start if something already listens on the port (e.g. a stray node from an earlier run).
+$busy = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($busy) {
+  $proc = Get-Process -Id $busy.OwningProcess -ErrorAction SilentlyContinue
+  throw "Port $Port is already in use by $($proc.ProcessName) (PID $($busy.OwningProcess)). Stop it (Stop-Process -Id $($busy.OwningProcess)) or pass -Port."
+}
+
 # 3. Build the game (the multiplayer server is built by `npm run mp:server`).
 Push-Location $root
 try {
@@ -92,4 +99,9 @@ try {
   npm.cmd run mp:server
 } finally {
   Pop-Location
+  Write-Host ''
+  Write-Host 'Server stopped.'
+  if (Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue) {
+    Write-Host "Firewall rule $ruleName is still in place. Remove it when you are done testing: .\scripts\mp-lan.ps1 -RemoveFirewall (Administrator)."
+  }
 }
