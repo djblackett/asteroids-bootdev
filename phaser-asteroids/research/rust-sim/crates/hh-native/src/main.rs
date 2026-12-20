@@ -174,10 +174,10 @@ fn verify(a: &Args, file: &str) {
         parse.push(ms_since(t));
         assert!(parsed || verdict.contains("Malformed JSON"));
     }
-    let cpu = (os::cpu_ms() - cpu0) / reps as f64;
+    let cpu = if reps == 0 { "null".to_string() } else { format!("{:.6}", (os::cpu_ms() - cpu0) / reps as f64) };
     let (peak, _) = os::rss();
     println!(
-        "{{\"impl\":\"rust-native\",\"file\":{:?},\"bytes\":{},\"verdict\":{},\"coldMs\":{:.6},\"coldSinceStartMs\":{:.6},\"warmMs\":{},\"parseMs\":{},\"cpuMsPerVerify\":{:.6},\"peakHeapBytes\":{},\"allocs\":{},\"peakWorkingSetBytes\":{}}}",
+        "{{\"impl\":\"rust-native\",\"file\":{:?},\"bytes\":{},\"verdict\":{},\"coldMs\":{:.6},\"coldSinceStartMs\":{:.6},\"warmMs\":{},\"parseMs\":{},\"cpuMsPerVerify\":{},\"peakHeapBytes\":{},\"allocs\":{},\"peakWorkingSetBytes\":{}}}",
         file,
         text.len(),
         verdict,

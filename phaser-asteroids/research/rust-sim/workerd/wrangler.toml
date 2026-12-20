@@ -1,0 +1,9 @@
+# Research only: run locally with `wrangler dev --local` by ../harness/workerd-bench.mjs. Never deployed.
+name = "hh-research-verify-bench"
+main = "worker.ts"
+compatibility_date = "2026-06-01"
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = false

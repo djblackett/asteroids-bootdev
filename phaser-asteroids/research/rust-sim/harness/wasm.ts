@@ -1,5 +1,4 @@
 // Loads crates/hh-wasm (target/wasm32-unknown-unknown/release/hh_wasm.wasm) and wraps its C ABI.
-import fs from 'node:fs';
 import type { PlayerInput } from '../../../src/core/player';
 
 export interface HhExports {
@@ -52,8 +51,14 @@ export class Hh {
     this.x = instance.exports as unknown as HhExports;
   }
 
+  /** Node: from a file. */
   static async load(file: string): Promise<Hh> {
-    const { instance } = await WebAssembly.instantiate(fs.readFileSync(file), {});
+    const fs = await import('node:fs');
+    return Hh.fromBytes(fs.readFileSync(file));
+  }
+
+  static async fromBytes(bytes: BufferSource): Promise<Hh> {
+    const { instance } = await WebAssembly.instantiate(bytes, {});
     return new Hh(instance);
   }
 

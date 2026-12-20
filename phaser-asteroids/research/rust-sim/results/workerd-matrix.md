@@ -1,0 +1,54 @@
+loopback round trip p50 6.65 ms (included below)
+
+| replay | ticks | KiB | impl | first request ms | p50 ms | min | p95 | max | p50 minus body receipt |
+|---|---|---|---|---|---|---|---|---|---|
+| fixture-forged-claim | 19381 | 1752 | read | 20.8 | 38.6 | 16.8 | 90.7 | 90.7 | - |
+| fixture-forged-claim | 19381 | 1752 | parse | 26.6 | 47.3 | 22.8 | 64.4 | 64.4 | 8.7 |
+| fixture-forged-claim | 19381 | 1752 | frozen | 161.3 | 96.5 | 81.8 | 109.8 | 109.8 | 57.9 |
+| fixture-forged-claim | 19381 | 1752 | ts | 153.0 | 126.4 | 79.9 | 151.4 | 151.4 | 87.8 |
+| fixture-forged-claim | 19381 | 1752 | wasm | 144.8 | 96.1 | 79.7 | 118.4 | 118.4 | 57.5 |
+| fixture-game-over-reference | 19381 | 1752 | read | 31.2 | 40.4 | 32.3 | 65.3 | 65.3 | - |
+| fixture-game-over-reference | 19381 | 1752 | parse | 55.5 | 45.6 | 37.3 | 50.8 | 50.8 | 5.2 |
+| fixture-game-over-reference | 19381 | 1752 | frozen | 214.0 | 134.8 | 126.9 | 244.0 | 244.0 | 94.4 |
+| fixture-game-over-reference | 19381 | 1752 | ts | 224.4 | 142.5 | 128.8 | 376.6 | 376.6 | 102.1 |
+| fixture-game-over-reference | 19381 | 1752 | wasm | 121.0 | 86.1 | 81.0 | 100.3 | 100.3 | 45.7 |
+| fixture-game-over-stress | 19528 | 1666 | read | 30.0 | 33.7 | 28.8 | 58.3 | 58.3 | - |
+| fixture-game-over-stress | 19528 | 1666 | parse | 41.8 | 42.6 | 39.4 | 79.6 | 79.6 | 8.8 |
+| fixture-game-over-stress | 19528 | 1666 | frozen | 142.6 | 125.0 | 115.7 | 145.7 | 145.7 | 91.2 |
+| fixture-game-over-stress | 19528 | 1666 | ts | 159.0 | 124.1 | 116.5 | 156.5 | 156.5 | 90.3 |
+| fixture-game-over-stress | 19528 | 1666 | wasm | 76.7 | 82.7 | 76.5 | 141.5 | 141.5 | 48.9 |
+| fixture-stopped-early | 900 | 61 | read | 7.8 | 9.0 | 6.8 | 9.3 | 9.3 | - |
+| fixture-stopped-early | 900 | 61 | parse | 8.6 | 8.0 | 6.7 | 9.5 | 9.5 | -1.0 |
+| fixture-stopped-early | 900 | 61 | frozen | 12.2 | 12.4 | 10.8 | 17.0 | 17.0 | 3.4 |
+| fixture-stopped-early | 900 | 61 | ts | 14.7 | 13.1 | 10.8 | 15.0 | 15.0 | 4.1 |
+| fixture-stopped-early | 900 | 61 | wasm | 12.7 | 10.3 | 8.2 | 11.4 | 11.4 | 1.3 |
+| fixture-time-limit | 1800 | 136 | read | 7.8 | 8.7 | 7.9 | 16.2 | 16.2 | - |
+| fixture-time-limit | 1800 | 136 | parse | 7.9 | 10.1 | 7.9 | 14.8 | 14.8 | 1.4 |
+| fixture-time-limit | 1800 | 136 | frozen | 34.4 | 22.3 | 19.3 | 24.9 | 24.9 | 13.6 |
+| fixture-time-limit | 1800 | 136 | ts | 27.0 | 19.3 | 16.5 | 24.8 | 24.8 | 10.6 |
+| fixture-time-limit | 1800 | 136 | wasm | 14.5 | 14.3 | 10.8 | 16.1 | 16.1 | 5.6 |
+| bot-longest | 45865 | 4092 | read | 79.0 | 63.6 | 59.3 | 114.8 | 114.8 | - |
+| bot-longest | 45865 | 4092 | parse | 93.3 | 91.8 | 79.3 | 115.3 | 115.3 | 28.2 |
+| bot-longest | 45865 | 4092 | frozen | 364.7 | 300.9 | 271.7 | 407.6 | 407.6 | 237.3 |
+| bot-longest | 45865 | 4092 | ts | 308.0 | 303.9 | 290.4 | 420.8 | 420.8 | 240.4 |
+| bot-longest | 45865 | 4092 | wasm | 188.2 | 187.5 | 175.5 | 253.4 | 253.4 | 124.0 |
+| bot-longest-stress | 42870 | 3368 | read | 48.6 | 64.9 | 48.8 | 80.7 | 80.7 | - |
+| bot-longest-stress | 42870 | 3368 | parse | 76.7 | 74.5 | 71.4 | 85.9 | 85.9 | 9.7 |
+| bot-longest-stress | 42870 | 3368 | frozen | 294.8 | 267.0 | 249.0 | 290.2 | 290.2 | 202.2 |
+| bot-longest-stress | 42870 | 3368 | ts | 292.2 | 276.3 | 266.3 | 412.7 | 412.7 | 211.4 |
+| bot-longest-stress | 42870 | 3368 | wasm | 170.6 | 172.8 | 156.5 | 192.1 | 192.1 | 107.9 |
+| bot-max-inputs | 39315 | 3967 | read | 81.4 | 76.1 | 58.4 | 92.5 | 92.5 | - |
+| bot-max-inputs | 39315 | 3967 | parse | 121.6 | 87.6 | 85.0 | 128.1 | 128.1 | 11.5 |
+| bot-max-inputs | 39315 | 3967 | frozen | 256.1 | 260.8 | 254.0 | 293.5 | 293.5 | 184.7 |
+| bot-max-inputs | 39315 | 3967 | ts | 265.5 | 282.6 | 259.0 | 557.9 | 557.9 | 206.6 |
+| bot-max-inputs | 39315 | 3967 | wasm | 178.0 | 168.3 | 151.9 | 196.7 | 196.7 | 92.2 |
+| bot-typical | 11451 | 1021 | read | 38.7 | 22.5 | 19.9 | 51.5 | 51.5 | - |
+| bot-typical | 11451 | 1021 | parse | 25.3 | 28.8 | 24.5 | 33.7 | 33.7 | 6.3 |
+| bot-typical | 11451 | 1021 | frozen | 75.9 | 79.2 | 74.7 | 95.6 | 95.6 | 56.7 |
+| bot-typical | 11451 | 1021 | ts | 82.0 | 94.1 | 74.0 | 180.0 | 180.0 | 71.5 |
+| bot-typical | 11451 | 1021 | wasm | 74.5 | 55.3 | 49.6 | 68.5 | 68.5 | 32.8 |
+| idle-short | 1305 | 0 | read | 10.5 | 7.4 | 7.0 | 17.0 | 17.0 | - |
+| idle-short | 1305 | 0 | parse | 7.1 | 7.7 | 6.5 | 8.6 | 8.6 | 0.3 |
+| idle-short | 1305 | 0 | frozen | 23.7 | 15.1 | 12.4 | 17.5 | 17.5 | 7.6 |
+| idle-short | 1305 | 0 | ts | 14.8 | 11.7 | 10.6 | 14.5 | 14.5 | 4.3 |
+| idle-short | 1305 | 0 | wasm | 11.3 | 9.9 | 8.3 | 11.1 | 11.1 | 2.4 |

@@ -3,3 +3,5 @@ results/raw/*.bin
 results/tmp/
 dist/
 results/corpus/
+workerd/.wrangler/
+dist-demo/
