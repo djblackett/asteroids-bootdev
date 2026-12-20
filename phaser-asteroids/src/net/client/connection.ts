@@ -82,6 +82,8 @@ export class NetConnection {
   snapshotAcks = false;
   /** The room modes the server offers (its welcome's `modes`; both for a server that does not say). */
   modes: RoomMode[] = ['coop', 'versus'];
+  /** Whether the server lets the host of a private co-op room add bots (its welcome's `bots`): at most `max`; `profiles`: development servers only. */
+  bots: { max: number; profiles: string[] } | null = null;
 
   private socket: SocketLike | null = null;
   private readonly listeners = new Set<(m: ServerMessage) => void>();
@@ -259,6 +261,7 @@ export class NetConnection {
       this.resumed = message.resumed;
       this.snapshotAcks = message.acks === true;
       this.modes = message.modes?.length ? message.modes : ['coop', 'versus'];
+      this.bots = message.bots ? { max: message.bots.max, profiles: message.bots.profiles ?? [] } : null;
       this.attempt = 0;
       if (this.attemptTimer) clearTimeout(this.attemptTimer);
       this.attemptTimer = null;

@@ -9,7 +9,8 @@ experimental and off by default in the production host (`MP_VERSUS=1` turns it o
 Release builds hide the ONLINE button unless they are built with `VITE_MP_URL` (see [Hosting](#hosting)). What was audited for the
 beta, what was fixed and what is open: [multiplayer-release.md](multiplayer-release.md); how to host it:
 [multiplayer-staging.md](multiplayer-staging.md); what to test with four people:
-[multiplayer-playtest-checklist.md](multiplayer-playtest-checklist.md).
+[multiplayer-playtest-checklist.md](multiplayer-playtest-checklist.md). To playtest without three other people, the host of a private
+co-op room can add **AI teammates**: [multiplayer-bots.md](multiplayer-bots.md).
 
 ## Running it
 
@@ -43,6 +44,7 @@ as shipped is the production configuration (four seats, co-op only); for the old
 | Snapshot sending ([multiplayer-congestion.md](multiplayer-congestion.md)) | `MP_OUTBOUND=legacy` writes every snapshot at once, as before | `fresh` |
 | WebSocket compression | `MP_DEFLATE=0` turns it off | on |
 | Versus lag compensation ([multiplayer-combat.md](multiplayer-combat.md)) | `MP_LAG_COMP=none`, or `rewind:<ms>`, `laser:<ms>`, `fade:<ms>:<ms>` | `rewind:250` |
+| AI teammates ([multiplayer-bots.md](multiplayer-bots.md)) | `MP_BOTS=1` (hosts of private co-op rooms may add bots), `MP_BOTS_PER_ROOM`, `MP_BOTS_MAX`; `MP_BOT_NET=1` adds simulated networks (development only) | off, 3, 12 |
 
 For a LAN game: `npm run build`, then `MP_STATIC=dist npm run mp:server`, and open `http://<this machine's IP>:8790/` on each device.
 
@@ -177,6 +179,7 @@ JSON over WebSocket, one message per frame, at most 4096 bytes. Client → serve
 | `create` | `mode` (`coop` / `versus`), `public` | a mode the server does not offer is refused (`mode_disabled`) |
 | `join` | `code` | 4 letters, no I or O |
 | `leave`, `start`, `mode` | | `start` / `mode`: host only |
+| `addbot`, `rmbot` | `profile?` (a lab preset name, development servers only), `id` | host only, private co-op rooms on a server with `MP_BOTS=1`; [multiplayer-bots.md](multiplayer-bots.md) |
 | `in` | `s` (seq of first command), `c` (up to 8 input tuples), `a?`, `v?` | `a`: the newest snapshot tick the client has (when the welcome said `acks`); `v`: the render tick its screen showed when it sampled the first command (to 0.1 tick), for lag compensation |
 | `ack` | `a` | the same acknowledgement on its own, about every 30 ms, while the client sends no inputs (watching, between rounds) |
 | `ping` | `c` (client clock) | |
@@ -184,7 +187,8 @@ JSON over WebSocket, one message per frame, at most 4096 bytes. Client → serve
 Server → client: `welcome` (id, resume token, tick rate, `acks?`: acknowledge snapshots, `modes?`: the room modes on offer, co-op
 only in the beta, which is what the lobby shows), `rooms`, `room` (room info, including `inputPolicy`, and your id), `left`
 (reason), `error` (code, message), `pong`, `snap` (`ack`, `idle` and the world). `idle` and `inputPolicy` are optional, so an older
-client simply ignores them, and a client given no `inputPolicy` assumes `trim`. Snapshot acknowledgements are optional both
+client simply ignores them, and a client given no `inputPolicy` assumes `trim`. A server that offers bots adds `bots: {max, profiles?}`
+to the welcome, and marks a bot's `MemberInfo` (and its entry in the round's standings) with `bot: true`. Snapshot acknowledgements are optional both
 ways: a client sends them only when the welcome carries `acks: true`, and a server without them (or an older client) falls back
 to the plain snapshot rate, limited only by the socket.
 
@@ -244,6 +248,9 @@ npm run test:online        # build + 4 real browsers (Playwright) against a real
   while watching.
 - `coop`: the four-player beta's lifecycle: lives, revives, round end, joining, leaving and resuming across round starts, host
   hand-over, the team score, rounds that stop when nobody plays, a dropped player's protected ship.
+- `bots`, `botBrain`, `bots-e2e` (and `lab/tests/botNetwork`): AI teammates: who may add them, the connection they are given,
+  lifecycle and cleanup, how they play, real-socket rooms of one person with three bots and two with two
+  ([multiplayer-bots.md](multiplayer-bots.md#tests)).
 - `release`: the versus flag, room capacity, one failing room, addresses behind a proxy, the environment, `/health` and the real
   host's limits, the client's server choice, room-code guessing.
 

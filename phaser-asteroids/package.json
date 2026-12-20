@@ -28,6 +28,7 @@
     "lab:bandwidth": "vite build --config lab/vite.sim.config.ts --logLevel warn && node dist-lab/sim/bandwidth.js",
     "test:lab": "vitest run lab/tests",
     "test:online": "npm run build && npm run mp:build && node scripts/online.mjs",
+    "test:online:bots": "npm run build && npm run mp:build && node scripts/online-bots.mjs",
     "test": "vitest run",
     "test:feature": "node scripts/test-feature.mjs",
     "test:replay:browser": "npm run build && node scripts/replay-browser.mjs",

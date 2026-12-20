@@ -35,6 +35,13 @@ import { snapshotFrame, type SnapshotOffer } from './outbound';
 export const SHIP_KILL_POINTS = 250;
 /** Co-op: seconds of protection a player keeps after resuming a seat they were away from. */
 export const AWAY_RETURN_PROTECTION = 2;
+/**
+ * A room with bots: a round ends when the person (or people) flying have touched no control for this long (90 s), and when it has
+ * lasted this long (30 min) whatever happens. Without the first a person who walked away would leave their bots playing for as
+ * long as the bots stay alive; neither applies to a room of people only.
+ */
+export const BOT_ROOM_AWAY_TICKS = 90 * SERVER_TICK_RATE;
+export const BOT_ROOM_MAX_ROUND_SECONDS = 30 * 60;
 /** Versus: the bonus for being the last ship flying when a round ends. */
 export const LAST_STANDING_BONUS = 500;
 
@@ -104,6 +111,10 @@ export class Member {
   skipped: Partial<Record<(typeof PRESSES)[number], number>> = {};
   /** The connection attempt that holds this seat. */
   claim: Claim | null = null;
+  /** An AI teammate, seated by the room's host (docs/multiplayer-bots.md). Set by the server, never by anything a client says. */
+  bot = false;
+  /** A bot's simulated network condition (development servers only). */
+  profile: string | undefined;
 
   constructor(
     readonly id: string,
@@ -186,6 +197,10 @@ export class Room {
   private dirty = false;
   /** Whether anybody touched a control this round. A round nobody played does not lead to another (see `tick`). */
   private played = false;
+  /** The room tick at which a person last touched a control (or joined the round): a room with bots ends a round nobody is flying. */
+  private humanActiveAt = 0;
+  /** Set when the room itself ended the round (see `checkBotRoomLimits`), else null: the result then says why. */
+  private endedBecause: string | null = null;
 
   constructor(init: RoomInit) {
     this.code = init.code;
@@ -207,8 +222,20 @@ export class Room {
     this.dirty = true;
   }
 
+  /** The host is the earliest-joined person still connected; a bot is never the host. */
   get host(): Member | null {
-    return this.members.find((m) => m.connected) ?? this.members[0] ?? null;
+    return this.members.find((m) => m.connected && !m.bot) ?? this.members.find((m) => !m.bot) ?? null;
+  }
+
+  /** Seated people (bots excluded). A room none of whom are people is over: bots never keep a room alive. */
+  get humans(): number {
+    let n = 0;
+    for (const m of this.members) if (!m.bot) n++;
+    return n;
+  }
+
+  get bots(): number {
+    return this.members.length - this.humans;
   }
 
   get full(): boolean {
@@ -230,15 +257,16 @@ export class Room {
   // --- membership -----------------------------------------------------------------------------------------------------------
 
   /** Adds a member (the caller has checked `full`). In co-op a member who arrives mid-round flies at once; in versus they watch until the next round. */
-  addMember(id: string, token: string, name: string, link: MemberLink): Member {
+  addMember(id: string, token: string, name: string, link: MemberLink, bot = false): Member {
     const used = new Set(this.members.map((m) => m.color));
     let color = 0;
     while (used.has(color)) color++;
     const member = new Member(id, token, name, color, link, this.joinCounter++);
+    member.bot = bot;
     this.members.push(member);
     if (this.phase === 'playing' && this.mode === 'coop') this.giveShip(member);
     this.dirty = true;
-    this.note(`${name} joined (${this.members.length}/${this.maxPlayers})`);
+    this.note(`${name}${bot ? ' (bot)' : ''} joined (${this.members.length}/${this.maxPlayers})`);
     return member;
   }
 
@@ -320,6 +348,7 @@ export class Room {
 
   setMode(mode: RoomMode): boolean {
     if (this.phase !== 'lobby') return false;
+    if (mode !== 'coop' && this.bots > 0) return false;
     this.mode = mode;
     this.dirty = true;
     return true;
@@ -342,7 +371,11 @@ export class Room {
       if (seq <= member.lastSeq) return;
       const input = decodeInput(tuple);
       if (!input) return;
-      if (!this.played && this.phase === 'playing' && isTouch(input)) this.played = true;
+      // A bot pressing things is not somebody playing: it must not keep a room that nobody is watching going.
+      if (!member.bot && this.phase === 'playing' && isTouch(input)) {
+        this.played = true;
+        this.humanActiveAt = this.tickCount;
+      }
       // Commands are sampled a tick apart, so the screen each one was made by is a tick later than the one before.
       member.queue.push(view === undefined ? { seq, input } : { seq, input, view: view + i });
       member.lastSeq = seq;
@@ -429,7 +462,7 @@ export class Room {
         if (--this.phaseTicks <= 0) {
           // Rounds follow each other while somebody is playing. Connected tabs nobody is flying (forgotten, or backgrounded: they
           // still answer pings) would otherwise keep a room simulating for ever: it waits in the lobby for the host instead.
-          if (this.members.some((m) => m.connected) && this.played) this.beginCountdown();
+          if (this.members.some((m) => m.connected && !m.bot) && this.played) this.beginCountdown();
           else this.toLobby();
         }
         break;
@@ -468,6 +501,8 @@ export class Room {
   private beginRound(): void {
     this.round++;
     this.played = false;
+    this.humanActiveAt = this.tickCount;
+    this.endedBecause = null;
     const versus = this.mode === 'versus';
     const seed = this.seed !== undefined ? (this.seed + this.round) >>> 0 : Math.floor(this.random() * 2 ** 32) >>> 0;
     this.sim = new GameSim({
@@ -498,6 +533,7 @@ export class Room {
     const number = this.nextShip++;
     this.sim.addPlayer(number);
     member.ship = number;
+    if (!member.bot) this.humanActiveAt = this.tickCount;
     // Inputs queued before the ship existed (lobby, countdown) are stale.
     this.clearInput(member);
     this.dirty = true;
@@ -516,7 +552,22 @@ export class Room {
     // less the render tick it reported. A client that reports nothing, or a screen ahead of the server, gets none; the cap is the sim's.
     if (rewind) sim.viewLags = next.map((n) => (n.view !== undefined && Number.isFinite(n.view) ? Math.max(0, this.tickCount - n.view) : 0));
     this.pendingEvents.push(...sim.stepAll(FIXED_DT, next.map((n) => n.input), earlier));
+    this.checkBotRoomLimits(sim);
     this.checkRoundEnd();
+  }
+
+  /** A room with bots does not play on for ever with nobody flying: see `BOT_ROOM_AWAY_TICKS`. A person who is out of lives is not "away". */
+  private checkBotRoomLimits(sim: GameSim): void {
+    if (this.bots === 0 || sim.isGameOver) return;
+    const humanFlying = this.members.some((m) => !m.bot && m.connected && m.ship !== null && (sim.playerByNumber(m.ship)?.lives ?? 0) > 0);
+    const away = humanFlying && this.tickCount - this.humanActiveAt >= BOT_ROOM_AWAY_TICKS;
+    if (!away && sim.time < BOT_ROOM_MAX_ROUND_SECONDS) return;
+    this.note(away ? 'nobody is flying: ending the round' : 'round time limit reached with bots: ending the round');
+    // The simulation only knows how rounds end by play; why this one was stopped is the room's to say.
+    this.endedBecause = away ? 'humans_away' : 'time_limit';
+    this.pendingEvents.push(...sim.finish('all_eliminated'));
+    // The next round starts only when somebody asks (the host), not by itself.
+    this.played = false;
   }
 
   /** Versus ends when one ship is left of a round that started with several; any round ends when every ship is out. */
@@ -542,7 +593,7 @@ export class Room {
     const standings = sim.players
       .map((p) => ({ p, m: memberOf(p) }))
       .filter((e): e is { p: PlayerState; m: Member } => e.m !== undefined)
-      .map(({ p, m }) => ({ id: m.id, name: m.name, color: m.color, score: p.score, survived: p.lives > 0 }))
+      .map(({ p, m }) => ({ id: m.id, name: m.name, color: m.color, score: p.score, survived: p.lives > 0, ...(m.bot ? { bot: true } : {}) }))
       .sort((a, b) => Number(b.survived && this.mode === 'versus') - Number(a.survived && this.mode === 'versus') || b.score - a.score);
     const winner = standings[0] ?? null;
     // Co-op is one team: "winning" a round is a versus idea, and the list of wins would only invite arguments.
@@ -552,7 +603,7 @@ export class Room {
     }
     this.lastResult = {
       round: this.round,
-      reason: sim.gameOverReason ?? 'all_eliminated',
+      reason: this.endedBecause ?? sim.gameOverReason ?? 'all_eliminated',
       standings,
       winnerId: winner?.id ?? null,
     };
@@ -584,6 +635,8 @@ export class Room {
         connected: m.connected,
         host: m === host,
         wins: m.wins,
+        ...(m.bot ? { bot: true } : {}),
+        ...(m.bot && m.profile ? { profile: m.profile } : {}),
       })),
     };
   }

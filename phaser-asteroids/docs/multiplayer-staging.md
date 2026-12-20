@@ -108,6 +108,7 @@ All optional. Defaults are the beta's. A malformed number falls back to its defa
 | `MP_VERSION` | `dev` | Reported by `/health`: set it to the commit being deployed. |
 | `MP_LOG` | on | `0` silences the log. Do not, in staging. |
 | `MP_OUTBOUND`, `MP_DEFLATE`, `MP_LAG_COMP` | `fresh`, on, `rewind:250` | Netcode settings; leave alone ([congestion](multiplayer-congestion.md), [combat](multiplayer-combat.md)). `MP_LAG_COMP` only matters for versus. |
+| `MP_BOTS`, `MP_BOTS_PER_ROOM`, `MP_BOTS_MAX`, `MP_BOT_NET` | off, `3`, `12`, off | AI teammates for the host of a private co-op room ([multiplayer-bots.md](multiplayer-bots.md)). Leave **off** for the public beta: they exist so one person can playtest alone. `MP_BOT_NET` is development only. |
 | `MP_STATIC` | off | A directory of the built game to serve from the same port (LAN and local testing; staging serves the game from Pages). |
 
 The build-time setting is `VITE_MP_URL`, on the *game's* build.

@@ -15,7 +15,7 @@ import { seededRng } from '../../src/core/rng';
 import type { NetConnection } from '../../src/net/client/connection';
 import { OnlineGame, type OnlineFrame } from '../../src/net/client/onlineGame';
 import { PROTOCOL_VERSION, SHIP_RESPAWNING, type ClientMessage, type ServerMessage } from '../../src/net/protocol';
-import { GameServer, type ServerOptions, type Session } from '../../src/net/server/gameServer';
+import { GameServer, type ServerOptionsInput, type Session } from '../../src/net/server/gameServer';
 import type { Room } from '../../src/net/server/room';
 import { Link, type LinkSpec } from './netsim';
 
@@ -34,7 +34,7 @@ export interface DuelSetup {
   seed: number;
   links: [PlayerLink, PlayerLink];
   /** Passed to the server (lag compensation, input policy). */
-  server?: Partial<ServerOptions>;
+  server?: ServerOptionsInput;
   interpolation?: string;
 }
 

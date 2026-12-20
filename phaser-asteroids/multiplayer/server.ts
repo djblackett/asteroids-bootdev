@@ -16,6 +16,10 @@
  * versus rooms; off by default, co-op only), MP_TRUST_PROXY=N (this many reverse proxies sit in front: client addresses come from
  * X-Forwarded-For, which the per-IP limit needs behind TLS termination; 0 = none), MP_MAX_ROOMS (200), MP_MAX_SESSIONS (1000),
  * MP_STATS_SECONDS (a one-line stats log, 60; 0 = off), MP_VERSION (reported by /health).
+ *
+ * AI teammates (docs/multiplayer-bots.md): MP_BOTS=1 lets the host of a private co-op room add bots (off by default: the production
+ * host offers none), MP_BOTS_PER_ROOM (3), MP_BOTS_MAX (bots on the whole server, 12). MP_BOT_NET=1 (development only; needs the
+ * project directory as the working directory) also lets the host give a bot one of lab/presets.json's simulated network conditions.
  */
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -25,7 +29,7 @@ import { pathToFileURL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { MAX_MESSAGE_BYTES, SERVER_TICK_RATE } from '../src/net/protocol';
 import { parseCompensation } from '../src/net/server/compensation';
-import { CLOSE_POLICY, CLOSE_TOO_BIG, GameServer, type ServerOptions } from '../src/net/server/gameServer';
+import { CLOSE_POLICY, CLOSE_TOO_BIG, GameServer, type ServerOptionsInput } from '../src/net/server/gameServer';
 import { DEFLATE } from './deflate';
 
 /** An internal error while handling a client's message (RFC 6455 1011). */
@@ -51,7 +55,7 @@ export interface HostOptions {
   autoTick?: boolean;
   /** permessage-deflate on the WebSocket (default on, as `DEFLATE`: snapshots compress about five times). Settings of its own for tests. */
   deflate?: boolean | typeof DEFLATE;
-  server?: Partial<ServerOptions>;
+  server?: ServerOptionsInput;
   log?: (line: string) => void;
 }
 
@@ -185,6 +189,7 @@ export function startHost(options: HostOptions = {}): Promise<RunningHost> {
           modes: game.modes,
           maxPlayers: game.options.maxPlayers,
           ...game.stats(),
+          ...(game.bots.enabled ? { botLoad: game.bots.stats() } : {}),
           ...performanceNow(),
         }),
       );
@@ -299,7 +304,7 @@ export function startHost(options: HostOptions = {}): Promise<RunningHost> {
       const s = game.stats();
       const p = performanceNow();
       log(
-        `stats rooms=${s.rooms} playing=${s.playing} players=${s.players} sessions=${s.sessions} faults=${s.roomFaults} ` +
+        `stats rooms=${s.rooms} playing=${s.playing} players=${s.players} ${game.bots.enabled ? `bots=${s.bots} ` : ''}sessions=${s.sessions} faults=${s.roomFaults} ` +
           `tick_p50=${p.tickMs.p50}ms tick_p99=${p.tickMs.p99}ms tick_max=${p.tickMs.max}ms late=${p.lateRuns} dropped=${p.droppedTicks} ` +
           `loop_p99=${p.loopLagMs.p99}ms rss=${p.rssMb}MB`,
       );
@@ -358,6 +363,7 @@ export function hostOptionsFromEnv(env: Record<string, string | undefined>): Hos
       maxPlayers: envInt(env.MP_MAX_PLAYERS, 4, 1),
       maxRooms: envInt(env.MP_MAX_ROOMS, 200, 1),
       maxSessions: envInt(env.MP_MAX_SESSIONS, 1000, 1),
+      bots: { enabled: env.MP_BOTS === '1', maxPerRoom: envInt(env.MP_BOTS_PER_ROOM, 3, 1), maxTotal: envInt(env.MP_BOTS_MAX, 12, 1) },
       ...(env.MP_OUTBOUND === 'legacy' || env.MP_OUTBOUND === 'fresh' ? { outbound: env.MP_OUTBOUND } : {}),
       ...(env.MP_LAG_COMP ? { lagCompensation: parseCompensation(env.MP_LAG_COMP) } : {}),
       timing: {
@@ -378,6 +384,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     `config version=${options.version} port=${options.port} host=${options.host} origins=${(options.allowedOrigins ?? []).join('|') || 'ANY'} ` +
       `maxPlayers=${settings.maxPlayers} versus=${settings.allowVersus} trustProxy=${options.trustProxy} maxPerIp=${options.maxPerIp} ` +
       `maxRooms=${settings.maxRooms} maxSessions=${settings.maxSessions} deflate=${options.deflate} outbound=${settings.outbound ?? 'fresh'} ` +
+      `bots=${settings.bots?.enabled ? `on(${settings.bots.maxPerRoom}/room, ${settings.bots.maxTotal} total${env.MP_BOT_NET === '1' ? ', network profiles' : ''})` : 'off'} ` +
       `static=${options.staticDir ?? 'no'} node=${process.version}`,
   );
   if ((options.allowedOrigins ?? []).length === 0) log('WARNING: MP_ALLOWED_ORIGINS is empty: any web page may open a connection. Set it for anything public.');
@@ -392,7 +399,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   process.on('uncaughtException', (err) => die('uncaughtException', err));
   process.on('unhandledRejection', (err) => die('unhandledRejection', err));
 
-  startHost(options).then(
+  // Development only: simulated network conditions for bots (the lab's presets). Never loaded unless asked for.
+  const withBotNetwork = async (): Promise<void> => {
+    if (env.MP_BOT_NET !== '1' || !settings.bots?.enabled) return;
+    const { loadBotNetwork } = await import('../lab/server/botNetwork');
+    settings.bots.network = loadBotNetwork(process.cwd());
+  };
+
+  withBotNetwork().then(() => startHost(options)).then(
     (host) => {
       let stopping = false;
       const stop = (signal: string): void => {

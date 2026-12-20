@@ -162,6 +162,16 @@ export class OnlineGame {
     this.conn.send({ t: 'mode', mode });
   }
 
+  /** Host only: seat an AI teammate (private co-op rooms on servers that offer them). */
+  addBot(profile?: string): void {
+    this.conn.send({ t: 'addbot', ...(profile ? { profile } : {}) });
+  }
+
+  /** Host only: send a bot away. */
+  removeBot(id: string): void {
+    this.conn.send({ t: 'rmbot', id });
+  }
+
   get isHost(): boolean {
     return this.room?.members.find((m) => m.id === this.you)?.host ?? false;
   }

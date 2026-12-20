@@ -3,7 +3,7 @@ import type { GameSim } from '../../src/core/game';
 import type { PlayerInput, PlayerState } from '../../src/core/player';
 import { NO_INPUT } from '../../src/core/player';
 import { PROTOCOL_VERSION, encodeInput, type RoomMode, type ServerMessage, type SnapshotMessage } from '../../src/net/protocol';
-import { GameServer, type ServerOptions, type Session } from '../../src/net/server/gameServer';
+import { GameServer, type ServerOptionsInput, type Session } from '../../src/net/server/gameServer';
 import type { Room } from '../../src/net/server/room';
 
 type Msg<T extends ServerMessage['t']> = Extract<ServerMessage, { t: T }>;
@@ -89,7 +89,7 @@ export class FakeClient {
 }
 
 /** A server with short countdowns so tests reach play quickly, and a fixed seed so every round is reproducible. */
-export function makeServer(options: Partial<ServerOptions> = {}): GameServer {
+export function makeServer(options: ServerOptionsInput = {}): GameServer {
   return new GameServer({
     seed: 7,
     ...options,

@@ -109,6 +109,13 @@ export type ClientMessage =
   /** Host only, in the lobby: co-op or versus. */
   | { t: 'mode'; mode: RoomMode }
   /**
+   * Host only, private co-op rooms on a server that allows bots (docs/multiplayer-bots.md): seat an AI teammate. `profile` names a
+   * simulated network condition for it, and is honoured only by a development server that offers profiles.
+   */
+  | { t: 'addbot'; profile?: string }
+  /** Host only: send a bot away (`id` is its member id). */
+  | { t: 'rmbot'; id: string }
+  /**
    * `s` is the sequence number of the first command; the rest follow consecutively. `a`, only to a server whose welcome said
    * `acks`: the tick of the newest snapshot this client has received (docs/multiplayer-congestion.md). `v`: the render tick the
    * screen showed (to 0.1 tick) when the first command was sampled, for lag compensation (docs/multiplayer-combat.md).
@@ -134,6 +141,8 @@ export type ErrorCode =
   | 'server_full'
   | 'resume_failed'
   | 'mode_disabled'
+  | 'bots_disabled'
+  | 'bots_refused'
   | 'server_error';
 
 export interface MemberInfo {
@@ -148,13 +157,17 @@ export interface MemberInfo {
   host: boolean;
   /** Rounds won (versus: last ship standing; co-op: best score of the round). */
   wins: number;
+  /** An AI teammate seated by the host (set by the server; a player's name can never make it true). Absent for people. */
+  bot?: boolean;
+  /** A bot's simulated network condition (development servers only). */
+  profile?: string;
 }
 
 export interface RoundResult {
   round: number;
   reason: string;
   /** Best first. */
-  standings: Array<{ id: string; name: string; color: number; score: number; survived: boolean }>;
+  standings: Array<{ id: string; name: string; color: number; score: number; survived: boolean; bot?: boolean }>;
   winnerId: string | null;
 }
 
@@ -199,6 +212,8 @@ export type ServerMessage =
       acks?: boolean;
       /** The room modes this server offers (absent from older servers, which offer both). Versus is a feature flag, off in production. */
       modes?: RoomMode[];
+      /** Present when this server lets hosts of private co-op rooms add bots: at most `max` to a room; `profiles`: simulated links (development only). */
+      bots?: { max: number; profiles?: string[] };
     }
   | { t: 'rooms'; rooms: RoomSummary[] }
   | { t: 'room'; room: RoomInfo; you: string }
@@ -378,6 +393,14 @@ export function parseClientMessage(text: string): Parsed<ClientMessage> {
     case 'mode': {
       if (!ROOM_MODES.includes(raw.mode as RoomMode)) return fail('mode: mode');
       return { ok: true, value: { t: 'mode', mode: raw.mode as RoomMode } };
+    }
+    case 'addbot': {
+      if (raw.profile !== undefined && (typeof raw.profile !== 'string' || !/^[a-z0-9_-]{1,24}$/.test(raw.profile))) return fail('addbot: profile');
+      return { ok: true, value: { t: 'addbot', ...(raw.profile !== undefined ? { profile: raw.profile as string } : {}) } };
+    }
+    case 'rmbot': {
+      if (typeof raw.id !== 'string' || !/^[0-9a-f]{12}$/.test(raw.id)) return fail('rmbot: id');
+      return { ok: true, value: { t: 'rmbot', id: raw.id } };
     }
     case 'join': {
       if (!isRoomCode(raw.code)) return fail('join: code');

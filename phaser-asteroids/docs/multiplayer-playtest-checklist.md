@@ -96,3 +96,10 @@ other three saw at that moment. A screen recording of the player's side helps mo
 - Anyone ends up controlling somebody else's ship, or sees another player's name wrongly.
 - A player cannot leave a room or the lobby appears frozen for all four.
 - The server's `/health` stops answering, or `roomFaults` goes above 0.
+
+## Playing with fewer than four people
+
+To get through parts 2 to 5 alone (or with one friend), run the server with `MP_BOTS=1` and make the room **PRIVATE**: the host fills
+the other seats with AI teammates ([multiplayer-bots.md](multiplayer-bots.md)). That tests the netcode, prediction, revives,
+snapshots and the disconnect handling with real clients and the real server. It does **not** replace part 1 (four people joining by
+code, link and list), the checks of what other people see on their own connections, or anything about four different networks.

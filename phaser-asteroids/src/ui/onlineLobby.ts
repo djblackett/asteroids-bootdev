@@ -14,6 +14,8 @@ export interface LobbyActions {
   leave(): void;
   start(): void;
   setMode(mode: RoomMode): void;
+  addBot(profile?: string): void;
+  removeBot(id: string): void;
   resume(): void;
   toTitle(): void;
   changeName(): void;
@@ -34,6 +36,8 @@ export interface LobbyModel {
   inviteLink: string;
   /** The room modes this server offers (versus is a feature flag that production leaves off). */
   modes: readonly RoomMode[];
+  /** The server's bots offer (private co-op rooms), or null. `profiles` are simulated networks, development servers only. */
+  bots: { max: number; profiles: readonly string[] } | null;
 }
 
 type Child = Node | string | null | undefined | false;
@@ -305,6 +309,7 @@ export class OnlineLobby {
           { 'data-member': member.id },
           h('span', { class: 'hh-swatch', style: `background:${toCss(ONLINE_PALETTE[member.color] ?? 0xffffff)}` }),
           h('span', { class: 'hh-grow', text: member.name }),
+          member.bot && h('span', { class: 'hh-tag hh-bot', 'data-bot': true, text: member.profile ? `BOT · ${member.profile.toUpperCase()}` : 'BOT' }),
           member.id === m.you && h('span', { class: 'hh-tag hh-you', text: 'YOU' }),
           member.host && h('span', { class: 'hh-tag', text: 'HOST' }),
           !member.connected && h('span', { class: 'hh-tag hh-away', text: 'RECONNECTING' }),
@@ -312,6 +317,45 @@ export class OnlineLobby {
           h('span', { class: 'hh-dim', text: member.wins && room.mode === 'versus' ? `${member.wins} WIN${member.wins > 1 ? 'S' : ''}` : '' }),
         ),
       ),
+    );
+  }
+
+  /** The host's REMOVE beside each bot. */
+  private removeButton(m: LobbyModel): (member: MemberInfo) => Child {
+    return (member) =>
+      m.isHost && member.bot
+        ? h('button', { class: 'hh-btn hh-quiet hh-small', type: 'button', 'data-action': 'remove-bot', 'data-bot-id': member.id, onclick: () => this.actions.removeBot(member.id), text: 'REMOVE' })
+        : null;
+  }
+
+  /**
+   * The host's way to fill the room with AI teammates, on servers that offer them and in rooms that can have them (private
+   * co-op). A server that offers simulated networks (development) adds a choice of one for the next bot.
+   */
+  private botRow(m: LobbyModel, room: RoomInfo): Child {
+    if (!m.bots || !m.isHost || room.mode !== 'coop' || room.public) return null;
+    const bots = room.members.filter((x) => x.bot).length;
+    const can = bots < m.bots.max && room.members.length < room.maxPlayers;
+    const profile = m.bots.profiles.length
+      ? h(
+          'select',
+          { class: 'hh-input hh-profile', 'data-bot-profile': true, 'aria-label': 'Simulated network for the next bot' },
+          h('option', { value: '', text: 'NO SIMULATED NETWORK' }),
+          ...m.bots.profiles.map((p) => h('option', { value: p, text: p.toUpperCase() })),
+        )
+      : null;
+    return h(
+      'div',
+      { class: 'hh-row', 'data-row': 'bots' },
+      h('button', {
+        class: 'hh-btn',
+        type: 'button',
+        'data-action': 'add-bot',
+        disabled: !can,
+        onclick: () => this.actions.addBot(profile?.value || undefined),
+        text: can ? '+ ADD BOT' : room.members.length >= room.maxPlayers ? 'ROOM FULL' : 'BOT LIMIT',
+      }),
+      profile,
     );
   }
 
@@ -353,7 +397,8 @@ export class OnlineLobby {
       h('h2', { class: 'hh-bigcode', 'data-code': room.code, text: room.code }),
       this.inviteRow(m),
       h('span', { class: 'hh-label', text: `PLAYERS ${room.members.length}/${room.maxPlayers}` }),
-      this.members(m, room),
+      this.members(m, room, this.removeButton(m)),
+      this.botRow(m, room),
       m.modes.length > 1 || !m.isHost ? h('span', { class: 'hh-label', text: 'MODE' }) : null,
       hostRow,
       h('p', { class: 'hh-status', style: 'text-align:left;margin:0', text: MODE_HELP[room.mode] }),
@@ -380,7 +425,11 @@ export class OnlineLobby {
     const why =
       result?.reason === 'last_ship_standing'
         ? 'Last ship standing'
-        : room.mode === 'coop'
+        : result?.reason === 'humans_away'
+          ? 'Nobody was flying, so the round was stopped'
+          : result?.reason === 'time_limit'
+            ? 'Round time limit'
+            : room.mode === 'coop'
           ? top && result && result.standings.length > 1
             ? `Every ship is out · top score ${top.name} (${top.score})`
             : 'Every ship is out'
@@ -401,6 +450,7 @@ export class OnlineLobby {
             h('span', { class: 'hh-dim', style: 'width:1.5em', text: `${i + 1}.` }),
             h('span', { class: 'hh-swatch', style: `background:${toCss(ONLINE_PALETTE[s.color] ?? 0xffffff)}` }),
             h('span', { class: 'hh-grow', text: s.name }),
+            s.bot && h('span', { class: 'hh-tag hh-bot', text: 'BOT' }),
             s.id === m.you && h('span', { class: 'hh-tag hh-you', text: 'YOU' }),
             room.mode === 'versus' && s.survived && h('span', { class: 'hh-tag', text: 'SURVIVED' }),
             h('span', { text: String(s.score) }),
@@ -421,7 +471,7 @@ export class OnlineLobby {
       h('h2', { class: 'hh-title', text: 'MENU' }),
       h('p', { class: 'hh-sub', text: room ? `ROOM ${room.code} · the game keeps running` : 'The game keeps running' }),
       room ? this.inviteRow(m) : null,
-      room ? this.members(m, room) : null,
+      room ? this.members(m, room, this.removeButton(m)) : null,
       h(
         'div',
         { class: 'hh-row hh-sticky' },

@@ -8,14 +8,10 @@ import type { PlayerInput } from '../../src/core/player';
 import { seededRng } from '../../src/core/rng';
 import type { OnlineFrame } from '../../src/net/client/onlineGame';
 
-export interface Point {
-  x: number;
-  y: number;
-}
+import { headingTo, turnBy, type Body, type Point } from '../../src/net/bots/geometry';
 
-export interface Body extends Point {
-  r: number;
-}
+export { headingTo, turnBy };
+export type { Body, Point };
 
 export interface BotView {
   me: Point & { rotation: number };
@@ -34,15 +30,6 @@ const DANGER_GAP = 110;
 const WALL_MARGIN = 100;
 
 type Manoeuvre = 'cruise' | 'turn' | 'dash' | 'reverse';
-
-/** Degrees in the game's convention (0 = down, 90 = left) from one point to another. */
-export const headingTo = (from: Point, to: Point): number => ((Math.atan2(-(to.x - from.x), to.y - from.y) * 180) / Math.PI + 360) % 360;
-
-/** The shortest turn from `have` to `want`, in (-180, 180]. */
-export const turnBy = (want: number, have: number): number => {
-  const d = (((want - have) % 360) + 360) % 360;
-  return d > 180 ? d - 360 : d;
-};
 
 export function createBot(seed: number): (view: BotView, dt: number) => PlayerInput {
   const rng = seededRng(seed);

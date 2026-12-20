@@ -13,6 +13,7 @@ import {
   type RoomMode,
   type ServerMessage,
 } from '../protocol';
+import { BotManager, DEFAULT_BOT_OPTIONS, type BotOptions } from './botManager';
 import { DEFAULT_LAG_COMPENSATION, type LagCompensation } from './compensation';
 import { DEFAULT_OUTBOUND_POLICY, MAX_BUFFERED_BYTES, Outbound, type OutboundPolicy, type SnapshotOffer } from './outbound';
 import { Room, type Claim, type Member, type RoomTiming } from './room';
@@ -73,8 +74,13 @@ export interface ServerOptions {
    * Off: `create` and `mode` refuse versus, and the welcome offers co-op only.
    */
   allowVersus: boolean;
+  /** AI teammates (docs/multiplayer-bots.md). Off unless a host turns them on: `MP_BOTS=1` in the production host. */
+  bots: BotOptions;
   log?: (line: string) => void;
 }
+
+/** What the constructor takes: every setting optional, `bots` and `timing` by their own fields. */
+export type ServerOptionsInput = Partial<Omit<ServerOptions, 'bots'>> & { bots?: Partial<BotOptions> };
 
 export const DEFAULT_SERVER_OPTIONS: ServerOptions = {
   maxRooms: 200,
@@ -88,6 +94,7 @@ export const DEFAULT_SERVER_OPTIONS: ServerOptions = {
   timing: {},
   maxPlayers: MAX_PLAYERS_PER_ROOM,
   allowVersus: true,
+  bots: DEFAULT_BOT_OPTIONS,
 };
 
 /** How long after a silence its backlog may still be arriving (TCP restarts slowly after a stall). */
@@ -121,6 +128,13 @@ export class Session {
   private backlogUntilMs = 0;
   /** Which connection attempt of which client instance this is, if it said. */
   claim: Claim | null = null;
+  /**
+   * Set only by the bot manager, for an AI teammate's connection: the one room this connection may join. Such a connection may
+   * say hello, join that room, play and leave; nothing else (it cannot create or list rooms, add bots, or join another room).
+   */
+  botRoom: string | null = null;
+  /** A bot's simulated network profile (development servers only), shown in the lobby. */
+  botProfile: string | undefined;
   strikes = 0;
   private errorsSent = 0;
   /** Everything sent to this client goes through here: reliable messages at once, snapshots when the path can take them. */
@@ -271,9 +285,17 @@ export class GameServer {
   readonly rooms = new Map<string, Room>();
   readonly sessions = new Set<Session>();
   private readonly byToken = new Map<string, { room: Room; member: Member }>();
+  /** The AI teammates this server runs. */
+  readonly bots: BotManager;
 
-  constructor(options: Partial<ServerOptions> = {}) {
-    this.options = { ...DEFAULT_SERVER_OPTIONS, ...options, timing: { ...DEFAULT_SERVER_OPTIONS.timing, ...options.timing } };
+  constructor(options: ServerOptionsInput = {}) {
+    this.options = {
+      ...DEFAULT_SERVER_OPTIONS,
+      ...options,
+      timing: { ...DEFAULT_SERVER_OPTIONS.timing, ...options.timing },
+      bots: { ...DEFAULT_SERVER_OPTIONS.bots, ...options.bots },
+    };
+    this.bots = new BotManager(this, this.options.bots);
   }
 
   log(line: string): void {
@@ -309,8 +331,11 @@ export class GameServer {
         this.failRoom(room, err);
         continue;
       }
-      if (room.empty) this.closeRoom(room);
+      // A room with nobody in it, or only bots (whose people are gone), is over; its bots go with it.
+      if (room.empty || room.humans === 0) this.closeRoom(room);
     }
+    // Bots play after the rooms have stepped: each reads the snapshot it was just sent and its commands are queued for the next tick.
+    this.bots.tick();
     // Snapshots that could not go when they were made (outbound.ts) go now if they may.
     for (const session of this.sessions) session.flush();
   }
@@ -339,14 +364,16 @@ export class GameServer {
     for (const session of [...this.sessions]) session.close(CLOSE_SHUTDOWN, 'server shutting down');
   }
 
-  stats(): { rooms: number; sessions: number; players: number; playing: number; roomFaults: number } {
+  stats(): { rooms: number; sessions: number; players: number; bots: number; playing: number; roomFaults: number } {
     let players = 0;
+    let bots = 0;
     let playing = 0;
     for (const room of this.rooms.values()) {
-      players += room.members.length;
+      players += room.humans;
+      bots += room.bots;
       if (room.phase === 'playing') playing++;
     }
-    return { rooms: this.rooms.size, sessions: this.sessions.size, players, playing, roomFaults: this.roomFaults };
+    return { rooms: this.rooms.size, sessions: this.sessions.size, players, bots, playing, roomFaults: this.roomFaults };
   }
 
   /** The room modes this server lets anyone make. */
@@ -359,6 +386,9 @@ export class GameServer {
   dispatch(session: Session, message: ClientMessage): void {
     if (message.t === 'hello') return this.hello(session, message);
     if (!session.greetedYet) return session.strike('bad_message', 'Say hello first.');
+    if (session.botRoom !== null && !this.botMayDo(session, message)) {
+      return session.strike('bad_message', 'A bot may not do that.');
+    }
     switch (message.t) {
       case 'ping':
         return session.send({ t: 'pong', c: message.c, tick: session.room?.tickCount ?? this.tickCount });
@@ -379,6 +409,7 @@ export class GameServer {
         if (!room || !member) return session.error('not_in_room', 'You are not in a room.');
         if (!room.isHost(member)) return session.error('not_host', 'Only the host can do that.');
         if (message.t === 'mode' && !this.modes.includes(message.mode)) return session.error('mode_disabled', 'That game mode is not available on this server.');
+        if (message.t === 'mode' && message.mode !== 'coop' && room.bots > 0) return session.error('bots_refused', 'Send the bots away first: they only play co-op.');
         const ok = message.t === 'start' ? room.start() : room.setMode(message.mode);
         if (!ok) session.error('wrong_phase', 'Not now: a round is in progress.');
         return;
@@ -394,6 +425,35 @@ export class GameServer {
       }
       case 'ack':
         return session.outbound.ack(message.a);
+      case 'addbot':
+      case 'rmbot': {
+        const { room, member } = session;
+        if (!room || !member) return session.error('not_in_room', 'You are not in a room.');
+        if (!room.isHost(member)) return session.error('not_host', 'Only the host can do that.');
+        let refused: { code: ErrorCode; msg: string } | null;
+        if (message.t === 'addbot') refused = this.bots.add(session, room, message.profile);
+        else {
+          const target = room.memberById(message.id);
+          refused = target ? this.bots.remove(room, target) : { code: 'bots_refused', msg: 'There is no such bot.' };
+        }
+        if (refused) session.error(refused.code, refused.msg);
+        return;
+      }
+    }
+  }
+
+  /** What a bot's connection may say: hello, then join the room it was made for, play, and leave. Everything else is refused. */
+  private botMayDo(session: Session, message: ClientMessage): boolean {
+    switch (message.t) {
+      case 'join':
+        return message.code === session.botRoom;
+      case 'in':
+      case 'ack':
+      case 'ping':
+      case 'leave':
+        return true;
+      default:
+        return false;
     }
   }
 
@@ -455,6 +515,7 @@ export class GameServer {
       snapshotEvery: SNAPSHOT_EVERY_TICKS,
       resumed,
       modes: this.modes,
+      ...(this.bots.advert() && session.botRoom === null ? { bots: this.bots.advert() } : {}),
       ...(session.outbound.policy === 'fresh' ? { acks: true } : {}),
     };
   }
@@ -494,7 +555,8 @@ export class GameServer {
   }
 
   private seat(session: Session, room: Room): void {
-    const member = room.addMember(session.id, session.token, session.name, session);
+    const member = room.addMember(session.id, session.token, session.name, session, session.botRoom !== null);
+    if (member.bot) member.profile = session.botProfile;
     member.claim = session.claim;
     session.room = room;
     session.member = member;
@@ -514,12 +576,23 @@ export class GameServer {
   private unseat(room: Room, member: Member, reason: 'left' | 'removed'): void {
     room.removeMember(member, reason);
     this.byToken.delete(member.token);
-    if (room.empty) this.closeRoom(room);
+    if (room.empty || room.humans === 0) this.closeRoom(room);
+  }
+
+  /** Sends a bot's seat away (the host removed it, or it gave up): out of the room, its connection (if any) closed. */
+  evict(room: Room, member: Member, session: Session | null): void {
+    if (session) {
+      session.room = null;
+      session.member = null;
+    }
+    this.unseat(room, member, 'removed');
+    session?.close(1000, 'bot removed');
   }
 
   private closeRoom(room: Room): void {
     if (this.rooms.get(room.code) !== room) return;
     this.rooms.delete(room.code);
+    this.bots.removeRoom(room);
     for (const [token, seat] of this.byToken) if (seat.room === room) this.byToken.delete(token);
     this.log(`room ${room.code} closed`);
   }

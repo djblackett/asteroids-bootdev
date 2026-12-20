@@ -187,6 +187,8 @@ export class OnlineScene extends Phaser.Scene {
       },
       start: () => this.online?.start(),
       setMode: (mode) => this.online?.setMode(mode),
+      addBot: (profile) => this.online?.addBot(profile),
+      removeBot: (id) => this.online?.removeBot(id),
       resume: () => (this.menuOpen = false),
       toTitle: () => this.toTitle(),
       changeName: () => this.disconnect(),
@@ -383,7 +385,10 @@ export class OnlineScene extends Phaser.Scene {
 
   private nameOf(playerNumber: number | undefined): string {
     if (playerNumber === undefined) return '?';
-    return this.online?.room?.members.find((m) => m.ship === playerNumber)?.name ?? `Ship ${playerNumber}`;
+    const member = this.online?.room?.members.find((m) => m.ship === playerNumber);
+    if (!member) return `Ship ${playerNumber}`;
+    // An AI teammate is marked by the server's flag, not by what it is called.
+    return member.bot && !member.name.startsWith('BOT ') ? `BOT ${member.name}` : member.name;
   }
 
   private drawFrame(frame: OnlineFrame | null, time: number): void {
@@ -580,6 +585,7 @@ export class OnlineScene extends Phaser.Scene {
       nextRoundIn: room?.phase === 'results' ? Math.max(1, Math.ceil(this.phaseSecondsLeft(room.phaseTicks))) : null,
       inviteLink: room ? inviteLink(window.location.href, room.code) : '',
       modes: this.conn?.modes ?? ['coop'],
+      bots: this.conn?.bots ?? null,
     };
   }
 }

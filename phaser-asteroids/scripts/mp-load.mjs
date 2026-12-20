@@ -2,6 +2,7 @@
 //
 //   npm run mp:build && node scripts/mp-load.mjs --rooms 5 --seconds 30
 //   node scripts/mp-load.mjs --rooms 10 --players 4 --seconds 60 --deflate off
+//   node scripts/mp-load.mjs --rooms 5 --players 4 --ai 3 --seconds 30   (each room: one scripted player and three AI teammates, MP_BOTS=1)
 //   node scripts/mp-load.mjs --url wss://mp.example.com/mp --origin https://djblackett.github.io --rooms 5   (a running server)
 //
 // What it reports (docs/multiplayer-staging.md, "Resource estimates"): the server's tick time against its 16.7 ms budget, its CPU
@@ -20,6 +21,9 @@ const arg = (name, fallback) => {
 };
 const ROOMS = Number(arg('rooms', 5));
 const PLAYERS = Number(arg('players', 4));
+// AI teammates per room (docs/multiplayer-bots.md): the room's host asks for them with `addbot`; they count among the PLAYERS seats.
+const AI = Number(arg('ai', 0));
+if (AI < 0 || AI >= PLAYERS) throw new Error('--ai must leave at least one scripted player in the room');
 const SECONDS = Number(arg('seconds', 30));
 const DEFLATE = arg('deflate', 'on') !== 'off';
 const PORT = Number(arg('port', 4411));
@@ -43,6 +47,9 @@ if (!EXTERNAL) {
       MP_DEFLATE: DEFLATE ? '1' : '0',
       MP_MAX_PER_IP: '100000',
       MP_MAX_PLAYERS: String(Math.max(PLAYERS, 4)),
+      MP_BOTS: AI > 0 ? '1' : '0',
+      MP_BOTS_PER_ROOM: String(Math.max(AI, 3)),
+      MP_BOTS_MAX: String(Math.max(ROOMS * AI, 12)),
       MP_MAX_ROOMS: String(Math.max(ROOMS, 200)),
       MP_MAX_SESSIONS: String(Math.max(ROOMS * PLAYERS + 10, 1000)),
     },
@@ -159,13 +166,22 @@ async function main() {
   for (let r = 0; r < ROOMS; r++) {
     const host = new Bot(r, 0);
     await host.connect();
-    const guests = Array.from({ length: PLAYERS - 1 }, (_, i) => new Bot(r, i + 1));
+    const guests = Array.from({ length: PLAYERS - AI - 1 }, (_, i) => new Bot(r, i + 1));
     await Promise.all(guests.map((g) => g.connect(host.code)));
     bots.push(host, ...guests);
+    // The host fills the free seats with AI teammates, a request at a time (the server spaces them out).
+    for (let i = 0; i < AI; i++) {
+      host.ws.send(JSON.stringify({ t: 'addbot' }));
+      for (let wait = 0; wait < 100 && host.members < PLAYERS - AI + i + 1; wait++) await sleep(20);
+      await sleep(350);
+    }
+    if (AI > 0 && host.members !== PLAYERS) throw new Error(`room ${r}: ${host.members}/${PLAYERS} seated (${host.errors.join(',')})`);
     host.ws.send(JSON.stringify({ t: 'start' }));
+    // Each room flies from the moment it starts: building many rooms (AI teammates are added a request at a time) takes longer than
+    // the server's 20 s idle limit, so players left waiting for the last room would be closed.
+    for (const b of [host, ...guests]) b.fly();
   }
-  for (const b of bots) b.fly();
-  console.log(`${bots.length} players in ${ROOMS} co-op rooms of ${PLAYERS}, ${SECONDS} s (+${WARMUP} s warm-up), deflate ${DEFLATE ? 'on' : 'off'}, ${EXTERNAL ? 'external server' : `server pid ${server.pid}`}`);
+  console.log(`${bots.length} scripted players${AI ? ` and ${ROOMS * AI} AI teammates` : ''} in ${ROOMS} co-op rooms of ${PLAYERS}, ${SECONDS} s (+${WARMUP} s warm-up), deflate ${DEFLATE ? 'on' : 'off'}, ${EXTERNAL ? 'external server' : `server pid ${server.pid}`}`);
   await sleep(WARMUP * 1000);
 
   const first = await health();
@@ -198,7 +214,13 @@ async function main() {
     return `${avg(v.slice(0, q)).toFixed(0)} -> ${avg(v.slice(-q)).toFixed(0)} MB`;
   };
   const rows = {
-    'players / rooms': `${bots.length} / ${ROOMS}`,
+    'players / rooms': `${bots.length} / ${ROOMS}${AI ? ` (+ ${last.bots} AI teammates)` : ''}`,
+    ...(AI && last.botLoad
+      ? {
+          'AI time per teammate-tick': `${((last.botLoad.cpuMs / Math.max(1, last.botLoad.botTicks)) * 1000).toFixed(1)} us (all bots, whole run: ${last.botLoad.cpuMs} ms over ${last.botLoad.ticks} ticks)`,
+          'AI reconnects': `${last.botLoad.reconnects}`,
+        }
+      : {}),
     'rooms playing (end)': `${last.playing}`,
     'tick p50 (median of 1 s samples)': `${med((s) => s.tickMs.p50)} ms`,
     'tick p99 (worst 10 s window)': `${max((s) => s.tickMs.p99)} ms (budget ${last.tickMs.budget})`,
@@ -217,7 +239,7 @@ async function main() {
     'room faults': `${last.roomFaults}`,
   };
   for (const [k, v] of Object.entries(rows)) console.log(`${k.padEnd(36)} ${v}`);
-  if (process.argv.includes('--json')) console.log(JSON.stringify({ rooms: ROOMS, players: PLAYERS, deflate: DEFLATE, rows }));
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ rooms: ROOMS, players: PLAYERS, ai: AI, deflate: DEFLATE, rows }));
 }
 
 try {
