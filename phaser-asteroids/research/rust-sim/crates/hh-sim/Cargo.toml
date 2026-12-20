@@ -1,0 +1,11 @@
+[package]
+name="hh-sim"
+version="0.1.0"
+edition="2021"
+publish=false
+
+[dependencies]
+
+[dependencies.libm]
+version = "0.2.15"
+default-features = false
