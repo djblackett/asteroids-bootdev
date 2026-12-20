@@ -4,7 +4,8 @@
 //   verify --impl ts|frozen|wasm --file F [--reps N] [--no-presentation]   one process: cold first call, then warm repetitions
 //   rooms --impl ts|wasm --rooms R --workers W --ticks N --ships S [--seed X] [--stress] [--no-snapshots] [--no-deflate]
 //   digest-rooms (as rooms: final digests only, for the equivalence check with hh-native digest-rooms)
-//   matrix-verify [--reps N] [--cold K]  every corpus replay x every implementation (incl. native), cold in fresh processes
+//   matrix-verify [--reps N] [--cold K] [--impls a,b] [--out name]   every corpus replay x implementation, cold in fresh processes
+//                                        (impls: frozen, ts, ts-opt = ts without presentation motion, wasm, wasm-nopres, native)
 //   matrix-rooms [--quick]               room scaling: TS (worker threads), WASM (worker threads), native (threads)
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,6 +15,8 @@ import { performance, PerformanceObserver } from 'node:perf_hooks';
 import v8 from 'node:v8';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { GameSim } from '../../../src/core/game';
+import { ParticleSystem } from '../../../src/core/particles';
+import { Starfield } from '../../../src/core/starfield';
 import { seededRng } from '../../../src/core/rng';
 import { ReplayRecorder } from '../../../src/replay/recorder';
 import { FIXED_DT } from '../../../src/replay/constants';
@@ -152,6 +155,14 @@ function readCorpus(): CorpusEntry[] {
 async function verifier(impl: string): Promise<{ run: (text: string, o: Any) => string; setupMs: number }> {
   const t = performance.now();
   if (impl === 'ts') return { run: (text, o) => JSON.stringify(verifyReplay(text, o)), setupMs: performance.now() - t };
+  if (impl === 'ts-opt') {
+    // The algorithmic saving available to TypeScript without Rust: a verifier needs no presentation. Particles are a ring buffer
+    // (emit writes the next slot whatever its state, drawing the same RNG values) and nothing in the rules reads a particle or a
+    // star, so skipping their per-tick motion cannot change a verdict. Research only: patched here, in this process, at runtime.
+    ParticleSystem.prototype.update = function () {};
+    Starfield.prototype.scroll = function () {};
+    return { run: (text, o) => JSON.stringify(verifyReplay(text, o)), setupMs: performance.now() - t };
+  }
   if (impl === 'frozen') {
     const engine = (await import(pathToFileURL(path.join(GAME_ROOT, 'server/rules/1.2.0/engine.mjs')).href)) as Any;
     return { run: (text, o) => JSON.stringify(engine.verifyReplay(text, o)), setupMs: performance.now() - t };
@@ -227,7 +238,7 @@ async function matrixVerify(): Promise<void> {
   const coldRuns = arg('--cold', 5);
   const only = sarg('--only', '');
   const entries = readCorpus().filter((e) => !only || e.name.includes(only));
-  const impls = ['frozen', 'ts', 'wasm', 'native'];
+  const impls = sarg('--impls', 'frozen,ts,ts-opt,wasm,native').split(',');
   const rows: Any[] = [];
   for (const e of entries) {
     const file = path.resolve(RUST_ROOT, e.file);
@@ -251,7 +262,7 @@ async function matrixVerify(): Promise<void> {
     }
     if (verdicts.size !== 1) throw new Error(`${e.name}: implementations disagree:\n${[...verdicts].join('\n')}`);
   }
-  fs.writeFileSync(path.join(RESULTS, 'verify-matrix.json'), JSON.stringify({ host: hostInfo(), reps, coldRuns, rows }, null, 2));
+  fs.writeFileSync(path.join(RESULTS, sarg('--out', 'verify-matrix') + '.json'), JSON.stringify({ host: hostInfo(), reps, coldRuns, rows }, null, 2));
   console.log('| replay | ticks | KiB | impl | cold p50 ms | warm p50 ms | warm p95 ms | warm sd | CPU ms/verify | µs/tick (warm) | peak RSS MiB |');
   console.log('|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of rows) {
