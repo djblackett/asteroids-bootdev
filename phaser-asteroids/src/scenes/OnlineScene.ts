@@ -372,7 +372,8 @@ export class OnlineScene extends Phaser.Scene {
 
     const driving = !!online?.driving && !this.lobby.open;
     if (this.touchUi) {
-      this.touch.setLayer(driving ? 'play' : 'off');
+      // 'menu' (not 'off') outside play: it carries the system controls, i.e. the Fullscreen button, over the lobby, pause and results.
+      this.touch.setLayer(driving ? 'play' : 'menu');
       if (driving && frame?.me) this.touch.setAbilities(abilityLabels(frame.me));
     }
     this.audio.music.setMegaPowerActive(!!frame?.me?.megaPower.active);

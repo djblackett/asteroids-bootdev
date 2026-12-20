@@ -92,8 +92,8 @@ try {
   if ($NoBots) { Remove-Item Env:\MP_BOTS -ErrorAction SilentlyContinue } else { $env:MP_BOTS = '1' }
 
   Write-Host ''
-  Write-Host "Open on the phone:  http://${Ip}:$Port/?online" -ForegroundColor Green
-  Write-Host '(The ?online matters: a release build hides ONLINE without it.)'; Write-Host 'In game: ONLINE -> name -> LISTED to PRIVATE -> CREATE ROOM -> + ADD BOT (up to 3) -> START'
+  Write-Host "Open on the phone:  http://${Ip}:$Port/?mp=ws://${Ip}:$Port/mp" -ForegroundColor Green
+  Write-Host '(The ?mp= matters: a release build hides ONLINE without it. This opens the title screen; ?online would skip it.)'; Write-Host 'In game: ONLINE -> name -> LISTED to PRIVATE -> CREATE ROOM -> + ADD BOT (up to 3) -> START'
   Write-Host 'Stop with Ctrl+C.'
   Write-Host ''
   npm.cmd run mp:server
