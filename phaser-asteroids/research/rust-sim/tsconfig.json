@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": { "types": ["node"], "noUnusedLocals": false },
-  "include": ["harness/**/*.ts", "tests/**/*.ts", "*.config.ts", "../../src/css.d.ts"]
+  "include": ["harness/**/*.ts", "tests/**/*.ts", "demo/**/*.ts", "*.config.ts", "../../src/css.d.ts"]
 }

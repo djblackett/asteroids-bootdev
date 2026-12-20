@@ -1,0 +1,106 @@
+{
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+  "startup": {
+    "fetchMs": 10.199999988079071,
+    "compileAndInstantiateMs": 3.100000023841858,
+    "bytes": 301337
+  },
+  "runs": [
+    {
+      "seed": 27248,
+      "ticks": 12318,
+      "tsGameOverAt": 12317,
+      "wasmGameOverAt": 12317,
+      "tsScore": 14705,
+      "wasmScore": 14705,
+      "firstDivergence": 420,
+      "tsUsPerTick": {
+        "min": 1.9646046474820358,
+        "p50": 2.0944958606852517,
+        "max": 3.2635168037083186,
+        "runs": 5
+      },
+      "wasmUsPerTick": {
+        "min": 0.7549926897480341,
+        "p50": 0.7874654966779567,
+        "max": 1.0391297298198514,
+        "runs": 5
+      },
+      "wasmPlusDrawUsPerTick": {
+        "min": 6.608215617483207,
+        "p50": 7.08718947977926,
+        "max": 11.03263516611123,
+        "runs": 5
+      }
+    },
+    {
+      "seed": 2,
+      "ticks": 12870,
+      "tsGameOverAt": 12869,
+      "wasmGameOverAt": 12869,
+      "tsScore": 19198,
+      "wasmScore": 19198,
+      "firstDivergence": 274,
+      "tsUsPerTick": {
+        "min": 2.097902097902098,
+        "p50": 2.276612272907248,
+        "max": 2.323232321379809,
+        "runs": 5
+      },
+      "wasmUsPerTick": {
+        "min": 0.8003107966057719,
+        "p50": 0.8080808062282939,
+        "max": 0.8236208208420523,
+        "runs": 5
+      },
+      "wasmPlusDrawUsPerTick": {
+        "min": 6.899766900693157,
+        "p50": 7.163947163020907,
+        "max": 7.529137531916301,
+        "runs": 5
+      }
+    },
+    {
+      "seed": 17147,
+      "ticks": 14332,
+      "tsGameOverAt": 14331,
+      "wasmGameOverAt": 14331,
+      "tsScore": 22236,
+      "wasmScore": 22236,
+      "firstDivergence": 799,
+      "tsUsPerTick": {
+        "min": 2.0094892556461716,
+        "p50": 2.0583310075355845,
+        "max": 2.1769466960426818,
+        "runs": 5
+      },
+      "wasmUsPerTick": {
+        "min": 0.7396036815683236,
+        "p50": 0.7675132570471672,
+        "max": 0.7814680427071637,
+        "runs": 5
+      },
+      "wasmPlusDrawUsPerTick": {
+        "min": 6.733184482277421,
+        "p50": 7.0122802121127545,
+        "max": 7.668155175562248,
+        "runs": 5
+      }
+    }
+  ],
+  "boundaryNsPerStep": {
+    "min": 60,
+    "p50": 66.00000023841858,
+    "max": 148.0000001192093,
+    "runs": 5
+  },
+  "renderTransfer": {
+    "floats": 164,
+    "nsPerFrame": {
+      "min": 520.0000047683716,
+      "p50": 580.0000011920929,
+      "max": 1160.0000023841858,
+      "runs": 5
+    }
+  }
+}
