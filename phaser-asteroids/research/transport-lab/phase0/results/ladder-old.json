@@ -1,0 +1,1228 @@
+[
+ {
+  "step": "Clean",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 35.12,
+   "sdRuns": 0.41,
+   "sdPlayers": 0.59,
+   "runs": [
+    35,
+    34.78,
+    35.58
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 42.6,
+   "sdRuns": 10.52,
+   "sdPlayers": 3.55,
+   "runs": [
+    54.72,
+    35.9,
+    37.17
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 26.56,
+   "sdRuns": 3.8,
+   "sdPlayers": 0.98,
+   "runs": [
+    24.95,
+    30.9,
+    23.83
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 9.48,
+   "sdRuns": 1.99,
+   "sdPlayers": 0.49,
+   "runs": [
+    10.7,
+    7.18,
+    10.55
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "step": "40 ms round trip",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 37.19,
+   "sdRuns": 0.95,
+   "sdPlayers": 0.54,
+   "runs": [
+    38.28,
+    36.48,
+    36.82
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 38.63,
+   "sdRuns": 1.77,
+   "sdPlayers": 0.65,
+   "runs": [
+    40.65,
+    37.38,
+    37.85
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 53.08,
+   "sdRuns": 5.03,
+   "sdPlayers": 0.86,
+   "runs": [
+    56.72,
+    47.35,
+    55.18
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 9.51,
+   "sdRuns": 2.89,
+   "sdPlayers": 0.43,
+   "runs": [
+    11.27,
+    6.18,
+    11.08
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "step": "80 ms round trip",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 39.42,
+   "sdRuns": 1.66,
+   "sdPlayers": 0.72,
+   "runs": [
+    38.33,
+    41.33,
+    38.6
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 40.91,
+   "sdRuns": 2.45,
+   "sdPlayers": 0.77,
+   "runs": [
+    39.23,
+    43.73,
+    39.78
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 73.98,
+   "sdRuns": 1.99,
+   "sdPlayers": 2.9,
+   "runs": [
+    73.98,
+    75.98,
+    72
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 8.17,
+   "sdRuns": 1.48,
+   "sdPlayers": 1.26,
+   "runs": [
+    9.23,
+    6.48,
+    8.8
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "step": "120 ms round trip",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 42.42,
+   "sdRuns": 0.54,
+   "sdPlayers": 0.39,
+   "runs": [
+    42,
+    43.03,
+    42.22
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 45.61,
+   "sdRuns": 2.81,
+   "sdPlayers": 2.27,
+   "runs": [
+    44.1,
+    48.85,
+    43.88
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 92.11,
+   "sdRuns": 4.71,
+   "sdPlayers": 1.2,
+   "runs": [
+    90,
+    97.5,
+    88.83
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 7.73,
+   "sdRuns": 1.59,
+   "sdPlayers": 1.2,
+   "runs": [
+    7.28,
+    9.5,
+    6.43
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "step": "160 ms round trip",
+  "clean": 2,
+  "disturbed": 1,
+  "underrunPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 45.64,
+   "sdRuns": 1.5,
+   "sdPlayers": 0.47,
+   "runs": [
+    44.58,
+    46.7
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 48.13,
+   "sdRuns": 1.38,
+   "sdPlayers": 0.95,
+   "runs": [
+    47.15,
+    49.1
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 117.91,
+   "sdRuns": 5.53,
+   "sdPlayers": 0.96,
+   "runs": [
+    114,
+    121.83
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 8.89,
+   "sdRuns": 0.94,
+   "sdPlayers": 0.89,
+   "runs": [
+    9.55,
+    8.23
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "step": "220 ms round trip",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 49.17,
+   "sdRuns": 0.69,
+   "sdPlayers": 0.56,
+   "runs": [
+    49.9,
+    48.53,
+    49.08
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 53.08,
+   "sdRuns": 3.17,
+   "sdPlayers": 1.59,
+   "runs": [
+    56.73,
+    50.98,
+    51.53
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 151.02,
+   "sdRuns": 3.64,
+   "sdPlayers": 2.32,
+   "runs": [
+    153.1,
+    146.82,
+    153.15
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 0.23,
+   "sdRuns": 0.39,
+   "sdPlayers": 0.45,
+   "runs": [
+    0,
+    0.68,
+    0
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 8.47,
+   "sdRuns": 2.56,
+   "sdPlayers": 0.41,
+   "runs": [
+    7.28,
+    11.4,
+    6.73
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "step": "80 ms, jitter 15 ms",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 56.75,
+   "sdRuns": 2.2,
+   "sdPlayers": 0.88,
+   "runs": [
+    59.1,
+    54.75,
+    56.4
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 60.88,
+   "sdRuns": 3.5,
+   "sdPlayers": 1.09,
+   "runs": [
+    64.58,
+    57.63,
+    60.45
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 85.2,
+   "sdRuns": 4.14,
+   "sdPlayers": 2.24,
+   "runs": [
+    87.75,
+    80.43,
+    87.43
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 0.23,
+   "sdRuns": 0.39,
+   "sdPlayers": 0.45,
+   "runs": [
+    0,
+    0,
+    0.68
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 8.02,
+   "sdRuns": 1.15,
+   "sdPlayers": 1.38,
+   "runs": [
+    6.8,
+    9.07,
+    8.18
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "step": "80 ms, jitter 30 ms",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 75.51,
+   "sdRuns": 0.67,
+   "sdPlayers": 2.17,
+   "runs": [
+    76.13,
+    75.6,
+    74.8
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 84.18,
+   "sdRuns": 0.76,
+   "sdPlayers": 3.19,
+   "runs": [
+    83.55,
+    85.03,
+    83.98
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 95.99,
+   "sdRuns": 2.99,
+   "sdPlayers": 4.47,
+   "runs": [
+    98.8,
+    96.33,
+    92.85
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 3.42,
+   "sdRuns": 1.82,
+   "sdPlayers": 3.41,
+   "runs": [
+    4.8,
+    4.1,
+    1.35
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 2.5,
+   "sdRuns": 2.77,
+   "sdPlayers": 1.2,
+   "runs": [
+    5.48,
+    0,
+    2.03
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 5.76,
+   "sdRuns": 0.43,
+   "sdPlayers": 0.44,
+   "runs": [
+    5.43,
+    6.25,
+    5.6
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 0,
+   "sdRuns": 0,
+   "sdPlayers": 0,
+   "runs": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ {
+  "step": "80 ms, 0.5% loss",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 0.71,
+   "sdRuns": 0.1,
+   "sdPlayers": 0.31,
+   "runs": [
+    0.61,
+    0.72,
+    0.8
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 45.25,
+   "sdRuns": 6.61,
+   "sdPlayers": 8.29,
+   "runs": [
+    37.93,
+    50.78,
+    47.05
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 79.89,
+   "sdRuns": 9.02,
+   "sdPlayers": 38.47,
+   "runs": [
+    90.25,
+    73.77,
+    75.65
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 147.38,
+   "sdRuns": 5.82,
+   "sdPlayers": 11.36,
+   "runs": [
+    144.03,
+    154.1,
+    144
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 85.1,
+   "sdRuns": 3.98,
+   "sdPlayers": 10.89,
+   "runs": [
+    87.48,
+    87.33,
+    80.5
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 0.91,
+   "sdRuns": 1.57,
+   "sdPlayers": 1.82,
+   "runs": [
+    2.73,
+    0,
+    0
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 7.5,
+   "sdRuns": 12.99,
+   "sdPlayers": 2.91,
+   "runs": [
+    0,
+    0,
+    22.5
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 8.39,
+   "sdRuns": 1.98,
+   "sdPlayers": 1.17,
+   "runs": [
+    7.9,
+    10.58,
+    6.7
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 0.46,
+   "sdRuns": 0.09,
+   "sdPlayers": 0.13,
+   "runs": [
+    0.55,
+    0.45,
+    0.38
+   ]
+  }
+ },
+ {
+  "step": "80 ms, 1% loss",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 3.29,
+   "sdRuns": 1.09,
+   "sdPlayers": 1.97,
+   "runs": [
+    3.22,
+    2.24,
+    4.41
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 356.13,
+   "sdRuns": 249.25,
+   "sdPlayers": 314.8,
+   "runs": [
+    295.83,
+    142.57,
+    630
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 133.4,
+   "sdRuns": 5.18,
+   "sdPlayers": 12.38,
+   "runs": [
+    134.25,
+    127.85,
+    138.1
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 162.46,
+   "sdRuns": 9.46,
+   "sdPlayers": 20.05,
+   "runs": [
+    173.35,
+    156.35,
+    157.68
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 182.23,
+   "sdRuns": 45.63,
+   "sdPlayers": 73.54,
+   "runs": [
+    167.1,
+    146.07,
+    233.5
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 1.37,
+   "sdRuns": 2.37,
+   "sdPlayers": 1.74,
+   "runs": [
+    4.1,
+    0,
+    0
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 3.86,
+   "sdRuns": 6.11,
+   "sdPlayers": 2.42,
+   "runs": [
+    10.9,
+    0,
+    0.68
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 8.65,
+   "sdRuns": 0.39,
+   "sdPlayers": 1.23,
+   "runs": [
+    8.4,
+    9.1,
+    8.45
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 0.99,
+   "sdRuns": 0.11,
+   "sdPlayers": 0.22,
+   "runs": [
+    1.11,
+    0.98,
+    0.9
+   ]
+  }
+ },
+ {
+  "step": "80 ms, 2% loss",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 5.97,
+   "sdRuns": 3.74,
+   "sdPlayers": 3.26,
+   "runs": [
+    10.13,
+    4.87,
+    2.9
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 554.22,
+   "sdRuns": 423.85,
+   "sdPlayers": 451.9,
+   "runs": [
+    973.7,
+    562.83,
+    126.13
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 145.88,
+   "sdRuns": 1.52,
+   "sdPlayers": 5.25,
+   "runs": [
+    147.6,
+    145.32,
+    144.73
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 201.48,
+   "sdRuns": 15.84,
+   "sdPlayers": 50.83,
+   "runs": [
+    203.18,
+    184.85,
+    216.4
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 304.26,
+   "sdRuns": 133.37,
+   "sdPlayers": 131.19,
+   "runs": [
+    438.65,
+    302.2,
+    171.93
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 2.73,
+   "sdRuns": 1.35,
+   "sdPlayers": 4.89,
+   "runs": [
+    4.08,
+    2.73,
+    1.38
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 32.7,
+   "sdRuns": 7.67,
+   "sdPlayers": 10.52,
+   "runs": [
+    28.63,
+    27.93,
+    41.55
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 11.04,
+   "sdRuns": 5.4,
+   "sdPlayers": 6.44,
+   "runs": [
+    16.98,
+    9.75,
+    6.4
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 2.05,
+   "sdRuns": 0.22,
+   "sdPlayers": 0.33,
+   "runs": [
+    2.25,
+    2.08,
+    1.82
+   ]
+  }
+ },
+ {
+  "step": "80 ms, 2% loss in bursts of 3",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 7.93,
+   "sdRuns": 5.98,
+   "sdPlayers": 7.31,
+   "runs": [
+    2.46,
+    14.32,
+    7.02
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 1116.68,
+   "sdRuns": 972.27,
+   "sdPlayers": 1421.75,
+   "runs": [
+    196.13,
+    2133.5,
+    1020.4
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 134.85,
+   "sdRuns": 11.24,
+   "sdPlayers": 23.71,
+   "runs": [
+    126.35,
+    147.6,
+    130.6
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 774.42,
+   "sdRuns": 620.9,
+   "sdPlayers": 970.8,
+   "runs": [
+    249.55,
+    1459.83,
+    613.88
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 681.63,
+   "sdRuns": 728.77,
+   "sdPlayers": 988.54,
+   "runs": [
+    146.93,
+    1511.73,
+    386.25
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 1.37,
+   "sdRuns": 0.69,
+   "sdPlayers": 2.73,
+   "runs": [
+    0.68,
+    2.05,
+    1.38
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 12.95,
+   "sdRuns": 9.84,
+   "sdPlayers": 13.9,
+   "runs": [
+    2.03,
+    15.7,
+    21.13
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 31.21,
+   "sdRuns": 27.55,
+   "sdPlayers": 48.68,
+   "runs": [
+    6.75,
+    61.05,
+    25.83
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 1.86,
+   "sdRuns": 0.32,
+   "sdPlayers": 0.74,
+   "runs": [
+    1.53,
+    2.17,
+    1.87
+   ]
+  }
+ },
+ {
+  "step": "80 ms, 5% loss",
+  "clean": 3,
+  "disturbed": 0,
+  "underrunPct": {
+   "mean": 25.27,
+   "sdRuns": 12.35,
+   "sdPlayers": 13.46,
+   "runs": [
+    16.51,
+    19.9,
+    39.39
+   ]
+  },
+  "underrunMaxMs": {
+   "mean": 2391.91,
+   "sdRuns": 1652.39,
+   "sdPlayers": 1572.73,
+   "runs": [
+    1333.58,
+    1546.18,
+    4295.98
+   ]
+  },
+  "snapshotGapP99Ms": {
+   "mean": 170.85,
+   "sdRuns": 0.95,
+   "sdPlayers": 6.14,
+   "runs": [
+    171.93,
+    170.15,
+    170.48
+   ]
+  },
+  "snapshotGapMaxMs": {
+   "mean": 293.91,
+   "sdRuns": 21.79,
+   "sdPlayers": 72.35,
+   "runs": [
+    295.1,
+    271.55,
+    315.08
+   ]
+  },
+  "snapshotAgeP95Ms": {
+   "mean": 1021.33,
+   "sdRuns": 592.46,
+   "sdPlayers": 451.39,
+   "runs": [
+    629.67,
+    731.4,
+    1702.93
+   ]
+  },
+  "correctionsPerMin": {
+   "mean": 23.41,
+   "sdRuns": 14.58,
+   "sdPlayers": 16.27,
+   "runs": [
+    15.68,
+    14.33,
+    40.23
+   ]
+  },
+  "remoteJumpsPerMin": {
+   "mean": 69.32,
+   "sdRuns": 15.33,
+   "sdPlayers": 29.14,
+   "runs": [
+    52.5,
+    72.95,
+    82.5
+   ]
+  },
+  "remoteErrorP95Px": {
+   "mean": 34.9,
+   "sdRuns": 19.77,
+   "sdPlayers": 25.96,
+   "runs": [
+    23.9,
+    23.08,
+    57.73
+   ]
+  },
+  "linkDownLossPct": {
+   "mean": 5.03,
+   "sdRuns": 0.18,
+   "sdPlayers": 0.44,
+   "runs": [
+    4.9,
+    4.97,
+    5.23
+   ]
+  }
+ }
+]

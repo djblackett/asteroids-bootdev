@@ -1,0 +1,80 @@
+{
+ "seconds": 15,
+ "bytes": 320,
+ "notes": {
+  "ws connect ms": 7,
+  "WebTransport datagrams (QUIC) maxDatagramSize": 1211,
+  "wt datagram connect ms": 9,
+  "WebTransport one stream (QUIC) maxDatagramSize": 1211,
+  "wt stream connect ms": 2,
+  "data channel, unordered, no retransmission (SCTP) path": "10.231.3.1 <-> 10.231.3.2",
+  "data channel, unordered, no retransmission (SCTP) maxMessageSize": 262144,
+  "dc unreliable connect ms": 13,
+  "data channel, reliable ordered (SCTP) path": "10.231.3.1 <-> 10.231.3.2",
+  "data channel, reliable ordered (SCTP) maxMessageSize": 262144,
+  "dc reliable connect ms": 5,
+  "udp connect ms": 0
+ },
+ "rows": {
+  "ws (TCP)": {
+   "sent": 450,
+   "deliveredPct": 100,
+   "outOfOrder": 0,
+   "delayP50": 0.3,
+   "delayP99": 0.8,
+   "delayMax": 2.3,
+   "gapP99": 34.4,
+   "gapMax": 34.7
+  },
+  "WebTransport datagrams (QUIC)": {
+   "sent": 450,
+   "deliveredPct": 100,
+   "outOfOrder": 0,
+   "delayP50": 0.6,
+   "delayP99": 1.2,
+   "delayMax": 1.5,
+   "gapP99": 34.5,
+   "gapMax": 34.7
+  },
+  "WebTransport one stream (QUIC)": {
+   "sent": 450,
+   "deliveredPct": 100,
+   "outOfOrder": 0,
+   "delayP50": 0.4,
+   "delayP99": 1,
+   "delayMax": 1.4,
+   "gapP99": 34.7,
+   "gapMax": 35.1
+  },
+  "data channel, unordered, no retransmission (SCTP)": {
+   "sent": 450,
+   "deliveredPct": 100,
+   "outOfOrder": 0,
+   "delayP50": 0.4,
+   "delayP99": 0.9,
+   "delayMax": 1,
+   "gapP99": 34.4,
+   "gapMax": 34.8
+  },
+  "data channel, reliable ordered (SCTP)": {
+   "sent": 450,
+   "deliveredPct": 100,
+   "outOfOrder": 0,
+   "delayP50": 0.3,
+   "delayP99": 0.7,
+   "delayMax": 0.8,
+   "gapP99": 34.4,
+   "gapMax": 34.8
+  },
+  "udp": {
+   "sent": 450,
+   "deliveredPct": 100,
+   "outOfOrder": 0,
+   "delayP50": 0.2,
+   "delayP99": 0.6,
+   "delayMax": 1,
+   "gapP99": 34.6,
+   "gapMax": 35.2
+  }
+ }
+}

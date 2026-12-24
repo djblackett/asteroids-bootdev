@@ -1,0 +1,33 @@
+{
+ "seconds": 15,
+ "bytes": 320,
+ "notes": {
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.8078.4 Safari/537.36",
+  "secureContext": true,
+  "WebSocket connect ms": 252,
+  "maxDatagramSize": 1211,
+  "WebTransport datagrams connect ms": 676,
+  "data channel server address": "10.231.3.2:36360",
+  "Data channel, unordered, no retransmission connect ms": 590
+ },
+ "rows": {
+  "WebSocket": {
+   "sent": 450,
+   "deliveredPct": 100,
+   "gapP99": 151.2,
+   "gapMax": 183.5
+  },
+  "WebTransport datagrams": {
+   "sent": 450,
+   "deliveredPct": 94.2,
+   "gapP99": 69.7,
+   "gapMax": 100.2
+  },
+  "Data channel, unordered, no retransmission": {
+   "sent": 450,
+   "deliveredPct": 95.6,
+   "gapP99": 70.5,
+   "gapMax": 71.5
+  }
+ }
+}

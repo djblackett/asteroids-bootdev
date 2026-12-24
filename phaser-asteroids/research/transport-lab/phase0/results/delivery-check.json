@@ -1,0 +1,75 @@
+{
+ "seconds": 120,
+ "seeds": [
+  1,
+  2,
+  3,
+  4,
+  5
+ ],
+ "results": [
+  {
+   "case": "in order, nothing lost",
+   "correctionsPerMin": 0.1,
+   "over20PerMin": 0,
+   "largestPx": 0.6,
+   "underrunPct": 0
+  },
+  {
+   "case": "snapshots: 5 % lost",
+   "correctionsPerMin": 0.1,
+   "over20PerMin": 0,
+   "largestPx": 0.6,
+   "underrunPct": 0.01
+  },
+  {
+   "case": "snapshots: 10 % lost",
+   "correctionsPerMin": 0.1,
+   "over20PerMin": 0,
+   "largestPx": 0.6,
+   "underrunPct": 0.09
+  },
+  {
+   "case": "snapshots: 5 % overtaken, client as it is",
+   "correctionsPerMin": 163.18,
+   "over20PerMin": 33.33,
+   "largestPx": 82,
+   "underrunPct": 0
+  },
+  {
+   "case": "snapshots: 5 % overtaken, stale ones dropped",
+   "correctionsPerMin": 0.1,
+   "over20PerMin": 0,
+   "largestPx": 0.6,
+   "underrunPct": 0
+  },
+  {
+   "case": "inputs: 2 % lost, not repeated",
+   "correctionsPerMin": 35.9,
+   "over20PerMin": 6.97,
+   "largestPx": 57.8,
+   "underrunPct": 0
+  },
+  {
+   "case": "inputs: 2 % lost, each message repeats 1 before it",
+   "correctionsPerMin": 3.38,
+   "over20PerMin": 0.21,
+   "largestPx": 32.4,
+   "underrunPct": 0
+  },
+  {
+   "case": "inputs: 2 % lost, each message repeats 3 before it",
+   "correctionsPerMin": 2.05,
+   "over20PerMin": 0,
+   "largestPx": 7.5,
+   "underrunPct": 0
+  },
+  {
+   "case": "inputs: 10 % lost, each message repeats 3 before it",
+   "correctionsPerMin": 11.79,
+   "over20PerMin": 0.62,
+   "largestPx": 55.5,
+   "underrunPct": 0
+  }
+ ]
+}

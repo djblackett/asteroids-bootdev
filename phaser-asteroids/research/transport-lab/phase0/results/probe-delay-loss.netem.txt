@@ -1,0 +1,58 @@
+@@ time 1798084778291
+@@ qdisc up p1
+[{"kind":"netem","handle":"8089:","root":true,"refcnt":2,"options":{"limit":1000,"delay":{"delay":0.04,"jitter":0.004,"correlation":0},"loss-random":{"loss":0.05,"correlation":0},"rate":{"rate":1250000000,"packetoverhead":0,"cellsize":0,"celloverhead":0},"ecn":false,"gap":0},"bytes":26247,"packets":384,"drops":15,"overlimits":0,"requeues":0,"backlog":66,"qlen":1}]
+
+@@ qdisc down p1
+[{"kind":"netem","handle":"808a:","root":true,"refcnt":2,"options":{"limit":1000,"delay":{"delay":0.04,"jitter":0.004,"correlation":0},"loss-random":{"loss":0.05,"correlation":0},"rate":{"rate":1250000000,"packetoverhead":0,"cellsize":0,"celloverhead":0},"ecn":false,"gap":0},"bytes":172445,"packets":402,"drops":31,"overlimits":0,"requeues":0,"backlog":0,"qlen":0}]
+
+@@ link up p1
+[{"ifindex":60,"link_index":3,"ifname":"hhl-p1h","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"qdisc":"noqueue","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether","address":"5a:63:c0:10:f4:d7","broadcast":"ff:ff:ff:ff:ff:ff","link_netnsid":0,"stats64":{"rx":{"bytes":187173,"packets":434,"errors":0,"dropped":0,"over_errors":0,"multicast":0},"tx":{"bytes":27327,"packets":400,"errors":0,"dropped":0,"carrier_errors":0,"collisions":0}}}]
+
+@@ link down p1
+[{"ifindex":3,"link_index":60,"ifname":"hhl-p1n","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"qdisc":"noqueue","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether","address":"5a:6e:af:c2:5b:f2","broadcast":"ff:ff:ff:ff:ff:ff","link_netnsid":0,"stats64":{"rx":{"bytes":27327,"packets":400,"errors":0,"dropped":0,"over_errors":0,"multicast":0},"tx":{"bytes":187173,"packets":434,"errors":0,"dropped":0,"carrier_errors":0,"collisions":0}}}]
+
+@@ qdisc up p2
+[{"kind":"netem","handle":"808b:","root":true,"refcnt":2,"options":{"limit":1000,"delay":{"delay":0.04,"jitter":0.004,"correlation":0},"loss-random":{"loss":0.05,"correlation":0},"rate":{"rate":1250000000,"packetoverhead":0,"cellsize":0,"celloverhead":0},"ecn":false,"gap":0},"bytes":72605,"packets":854,"drops":40,"overlimits":0,"requeues":0,"backlog":0,"qlen":0}]
+
+@@ qdisc down p2
+[{"kind":"netem","handle":"808c:","root":true,"refcnt":2,"options":{"limit":1000,"delay":{"delay":0.04,"jitter":0.004,"correlation":0},"loss-random":{"loss":0.05,"correlation":0},"rate":{"rate":1250000000,"packetoverhead":0,"cellsize":0,"celloverhead":0},"ecn":false,"gap":0},"bytes":351610,"packets":925,"drops":49,"overlimits":0,"requeues":0,"backlog":0,"qlen":0}]
+
+@@ link up p2
+[{"ifindex":62,"link_index":5,"ifname":"hhl-p2h","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"qdisc":"noqueue","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether","address":"22:1a:79:a5:a8:51","broadcast":"ff:ff:ff:ff:ff:ff","link_netnsid":0,"stats64":{"rx":{"bytes":369857,"packets":974,"errors":0,"dropped":0,"over_errors":0,"multicast":0},"tx":{"bytes":75797,"packets":894,"errors":0,"dropped":0,"carrier_errors":0,"collisions":0}}}]
+
+@@ link down p2
+[{"ifindex":5,"link_index":62,"ifname":"hhl-p2n","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"qdisc":"noqueue","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether","address":"56:7a:c9:89:39:fb","broadcast":"ff:ff:ff:ff:ff:ff","link_netnsid":0,"stats64":{"rx":{"bytes":75797,"packets":894,"errors":0,"dropped":0,"over_errors":0,"multicast":0},"tx":{"bytes":369857,"packets":974,"errors":0,"dropped":0,"carrier_errors":0,"collisions":0}}}]
+
+@@ qdisc up p3
+[{"kind":"netem","handle":"808d:","root":true,"refcnt":2,"options":{"limit":1000,"delay":{"delay":0.04,"jitter":0.004,"correlation":0},"loss-random":{"loss":0.05,"correlation":0},"rate":{"rate":1250000000,"packetoverhead":0,"cellsize":0,"celloverhead":0},"ecn":false,"gap":0},"bytes":101774,"packets":902,"drops":48,"overlimits":0,"requeues":0,"backlog":0,"qlen":0}]
+
+@@ qdisc down p3
+[{"kind":"netem","handle":"808e:","root":true,"refcnt":2,"options":{"limit":1000,"delay":{"delay":0.04,"jitter":0.004,"correlation":0},"loss-random":{"loss":0.05,"correlation":0},"rate":{"rate":1250000000,"packetoverhead":0,"cellsize":0,"celloverhead":0},"ecn":false,"gap":0},"bytes":386284,"packets":951,"drops":44,"overlimits":0,"requeues":0,"backlog":0,"qlen":0}]
+
+@@ link up p3
+[{"ifindex":64,"link_index":7,"ifname":"hhl-p3h","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"qdisc":"noqueue","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether","address":"e6:cd:ae:e3:45:79","broadcast":"ff:ff:ff:ff:ff:ff","link_netnsid":0,"stats64":{"rx":{"bytes":404147,"packets":995,"errors":0,"dropped":0,"over_errors":0,"multicast":0},"tx":{"bytes":106973,"packets":950,"errors":0,"dropped":0,"carrier_errors":0,"collisions":0}}}]
+
+@@ link down p3
+[{"ifindex":7,"link_index":64,"ifname":"hhl-p3n","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"qdisc":"noqueue","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether","address":"fe:66:cb:1c:ef:8c","broadcast":"ff:ff:ff:ff:ff:ff","link_netnsid":0,"stats64":{"rx":{"bytes":106973,"packets":950,"errors":0,"dropped":0,"over_errors":0,"multicast":0},"tx":{"bytes":404147,"packets":995,"errors":0,"dropped":0,"carrier_errors":0,"collisions":0}}}]
+
+@@ qdisc up p4
+[{"kind":"netem","handle":"808f:","root":true,"refcnt":2,"options":{"limit":1000,"delay":{"delay":0.04,"jitter":0.004,"correlation":0},"loss-random":{"loss":0.05,"correlation":0},"rate":{"rate":1250000000,"packetoverhead":0,"cellsize":0,"celloverhead":0},"ecn":false,"gap":0},"bytes":151,"packets":3,"drops":0,"overlimits":0,"requeues":0,"backlog":0,"qlen":0}]
+
+@@ qdisc down p4
+[{"kind":"netem","handle":"8090:","root":true,"refcnt":2,"options":{"limit":1000,"delay":{"delay":0.04,"jitter":0.004,"correlation":0},"loss-random":{"loss":0.05,"correlation":0},"rate":{"rate":1250000000,"packetoverhead":0,"cellsize":0,"celloverhead":0},"ecn":false,"gap":0},"bytes":153572,"packets":426,"drops":26,"overlimits":0,"requeues":0,"backlog":0,"qlen":0}]
+
+@@ link up p4
+[{"ifindex":66,"link_index":9,"ifname":"hhl-p4h","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"qdisc":"noqueue","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether","address":"86:ac:53:59:f0:f5","broadcast":"ff:ff:ff:ff:ff:ff","link_netnsid":0,"stats64":{"rx":{"bytes":162984,"packets":452,"errors":0,"dropped":0,"over_errors":0,"multicast":0},"tx":{"bytes":151,"packets":3,"errors":0,"dropped":0,"carrier_errors":0,"collisions":0}}}]
+
+@@ link down p4
+[{"ifindex":9,"link_index":66,"ifname":"hhl-p4n","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"qdisc":"noqueue","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether","address":"fe:4f:88:a0:33:e6","broadcast":"ff:ff:ff:ff:ff:ff","link_netnsid":0,"stats64":{"rx":{"bytes":151,"packets":3,"errors":0,"dropped":0,"over_errors":0,"multicast":0},"tx":{"bytes":162984,"packets":452,"errors":0,"dropped":0,"carrier_errors":0,"collisions":0}}}]
+
+@@ link up c0
+[{"ifindex":59,"link_index":2,"ifname":"hhl-c0h","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"qdisc":"noqueue","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether","address":"ee:65:41:6f:a7:4f","broadcast":"ff:ff:ff:ff:ff:ff","link_netnsid":0,"stats64":{"rx":{"bytes":2424,"packets":15,"errors":0,"dropped":0,"over_errors":0,"multicast":0},"tx":{"bytes":2894,"packets":19,"errors":0,"dropped":0,"carrier_errors":0,"collisions":0}}}]
+
+@@ link down c0
+[{"ifindex":2,"link_index":59,"ifname":"hhl-c0n","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"qdisc":"noqueue","operstate":"UP","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"ether","address":"b6:4e:33:15:77:3f","broadcast":"ff:ff:ff:ff:ff:ff","link_netnsid":0,"stats64":{"rx":{"bytes":2894,"packets":19,"errors":0,"dropped":0,"over_errors":0,"multicast":0},"tx":{"bytes":2424,"packets":15,"errors":0,"dropped":0,"carrier_errors":0,"collisions":0}}}]
+
+@@ ss client
+@@ ss server
+@@ end

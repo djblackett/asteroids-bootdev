@@ -1,0 +1,13 @@
+{
+  "name": "transport-lab-phase0",
+  "private": true,
+  "type": "module",
+  "description": "Throwaway Phase 0 feasibility probes. Not part of the game or its build; see ../README.md.",
+  "dependencies": {
+    "@fails-components/webtransport": "1.6.14",
+    "@fails-components/webtransport-transport-http3-quiche": "1.6.14",
+    "node-datachannel": "0.33.7",
+    "playwright-core": "1.64.1",
+    "ws": "8.23.4"
+  }
+}
